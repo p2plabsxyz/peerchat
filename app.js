@@ -50,6 +50,7 @@ import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
 import { isLongMessage } from "./lib/read-more.js";
 import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
 import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
+import { mayFocusComposer } from "./lib/composer-focus.js";
 import {
   findMatch,
   queryMatcher,
@@ -540,11 +541,21 @@ function insertAtCaret(textarea, text) {
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+// Closing the emoji panel puts you back in the message box, unless you went
+// on to type somewhere else, such as the room search.
 function closeEmojiPanel() {
   const panel = $("emoji-panel");
-  if (!panel) return;
+  if (!panel?.classList.contains("open")) return;
+  const active = document.activeElement;
   panel.classList.remove("open");
   panel.setAttribute("aria-hidden", "true");
+  focusMessageInput(panel.contains(active) ? null : active);
+}
+
+// The message box, unless a window is open or another field is being typed in.
+function focusMessageInput(active = document.activeElement) {
+  const input = $("message-input");
+  if (mayFocusComposer({ active, input, modalOpen: !!document.querySelector(".modal.open") })) input.focus();
 }
 
 function loadEmojiKeywords() {
@@ -632,6 +643,19 @@ async function initEmojiPanel() {
 
   search.addEventListener("input", render);
   search.addEventListener("click", (e) => e.stopPropagation());
+  // The search sits in the message form. Enter there sent the message, or,
+  // with nothing typed, took you to the message box; it picks the first emoji
+  // found. Escape closes the panel, before anything behind it.
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      grid.querySelector(".emoji-cell")?.click();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeEmojiPanel();
+    }
+  });
   panel.appendChild(search);
   panel.appendChild(recentSection);
   panel.appendChild(allLabel);
@@ -1676,7 +1700,11 @@ function refreshRoomHeader(key) {
   }, 1500);
 }
 
-function applyDMComposerGate(roomKey) {
+// focus: the chat was just opened, so the message box takes the focus. It also
+// does when it opens up for typing, a request accepted say, but not on every
+// refresh: the room's own asked every two seconds after it opened, and pulled
+// the focus out of the emoji search mid-word.
+function applyDMComposerGate(roomKey, { focus = false } = {}) {
   if (S.activeRoom !== roomKey) return;
   const room = S.rooms[roomKey];
   const messageInput = $("message-input");
@@ -1740,12 +1768,11 @@ function applyDMComposerGate(roomKey) {
     messageInput.placeholder = "Waiting for the other peer to accept your message request...";
     sendBtn.disabled = true;
   } else {
+    const opened = messageInput.disabled;
     messageInput.disabled = false;
     messageInput.placeholder = "Type a message…";
     sendBtn.disabled = false;
-    queueMicrotask(() => {
-      if (!document.querySelector(".modal.open")) messageInput?.focus();
-    });
+    if (focus || opened) queueMicrotask(() => focusMessageInput());
   }
   // A file is a message too, and was uploaded only to be refused.
   const attachBtn = $("attach-btn");
@@ -1790,7 +1817,7 @@ async function openRoom(roomKey) {
   showRoomStatus(roomKey);
   $("messages").innerHTML = "";
 
-  applyDMComposerGate(roomKey);
+  applyDMComposerGate(roomKey, { focus: true });
 
   const _draftInput = $("message-input");
   if (_draftInput) { _draftInput.value = loadDraft(roomKey); resizeMessageField(); }
@@ -1817,7 +1844,7 @@ async function openRoom(roomKey) {
       $("chat-room-name").textContent = _roomNow.name;
       $("chat-room-avatar").src = avatar(_roomNow.name, 32, _roomNow.avatar);
     }
-    applyDMComposerGate(roomKey);
+    applyDMComposerGate(roomKey, { focus: true });
 
     let retries = 0;
     const syncCheck = setInterval(async () => {
