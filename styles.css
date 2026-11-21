@@ -1016,6 +1016,30 @@ a:hover { text-decoration: none; }
 .msg-bubble-media .msg-reply-quote { margin: 2px 4px 6px; }
 .msg-bubble-media .msg-bubble-body > .muted { display: inline-block; padding: 4px 8px; }
 .msg-bubble-body { display: block; min-width: 0; }
+/* A long message shows its first lines, fading out, until Read more. */
+.msg-bubble-body.msg-collapsed {
+  max-height: 15em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+.msg-read-more {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.85;
+  cursor: pointer;
+}
+.msg-read-more:hover { opacity: 1; }
+.msg-read-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .msg-bubble-body strong { font-weight: 700; }
 .msg-bubble-body em { font-style: italic; }
 .msg-bubble-body del { text-decoration: line-through; opacity: 0.8; }

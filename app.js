@@ -47,6 +47,7 @@ import { findMentions, mentionQueryStart, mentionsPerson, personName } from "./l
 import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
 import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
+import { isLongMessage } from "./lib/read-more.js";
 import {
   findMatch,
   queryMatcher,
@@ -113,6 +114,9 @@ let pendingAvatar = null;
 let pendingRoomAvatar = null;
 let creatingRoom = false;
 let messageSearchQuery = "";
+// Long messages opened with Read more, so they stay open when the chat is drawn again.
+const openedLongMessages = new Set();
+let longMessageIds = 0;
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function esc(s) { return s.replace(/[&<>"']/g, (c) => ESC[c]); }
@@ -2125,6 +2129,35 @@ function makeMsgEl(msg) {
   textNode.innerHTML = linkify(msg.message, msg);
   wireCodeCopy(textNode);
   bubble.appendChild(textNode);
+  // A long text shows its first lines and Read more. Files and media are
+  // never cut, so nothing sent is hidden behind it.
+  if (isLongMessage(msg.message) && !textNode.querySelector("img, video, audio, iframe, .msg-file-attach, .large-media-placeholder")) {
+    const key = msg.id || "";
+    textNode.id = `msg-body-${++longMessageIds}`;
+    textNode.classList.add("msg-collapsible");
+    textNode.classList.toggle("msg-collapsed", !(key && openedLongMessages.has(key)));
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "msg-read-more";
+    more.setAttribute("aria-controls", textNode.id);
+    const sync = () => {
+      const open = !textNode.classList.contains("msg-collapsed");
+      more.textContent = open ? "Show less" : "Read more";
+      more.setAttribute("aria-expanded", String(open));
+    };
+    sync();
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = textNode.classList.toggle("msg-collapsed") === false;
+      if (key) {
+        if (open) openedLongMessages.add(key);
+        else openedLongMessages.delete(key);
+      }
+      sync();
+      if (!open) bubble.scrollIntoView({ block: "nearest" });
+    });
+    bubble.appendChild(more);
+  }
   // A picture or video on its own gets a bubble that fits it.
   if (textNode.childElementCount === 1 && textNode.firstElementChild.matches(".msg-file-img") && !textNode.textContent.trim()) {
     bubble.classList.add("msg-bubble-media");
