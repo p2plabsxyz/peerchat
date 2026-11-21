@@ -49,6 +49,7 @@ import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
 import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
 import { isLongMessage } from "./lib/read-more.js";
 import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
+import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
 import {
   findMatch,
   queryMatcher,
@@ -93,7 +94,10 @@ let ctxTarget = null;
 // creator can redraw its member list. Null the rest of the time.
 let refreshRoomInfoMembers = null;
 let audioCtx;
-let replyTarget = null;
+// What each room's draft replies to, kept by room as the draft is, until it is
+// sent or cancelled. Switching rooms used to drop it and keep only the words.
+const replyTargets = new Map();
+const REPLY_STORAGE_KEY = "peerchat-reply-drafts";
 let mentionIdx = -1;
 const roomDriveUrls = new Map();
 const decryptedUrls = new DecryptedUrlCache();
@@ -110,6 +114,17 @@ function saveDraft(roomKey, text) {
 }
 function loadDraft(roomKey) {
   try { return JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || "{}")[roomKey] || ""; } catch { return ""; }
+}
+// Only the id of the message replied to is stored. See lib/reply-drafts.js.
+function storeReplyId(roomKey, id) {
+  try {
+    const drafts = setReplyDraft(readReplyDrafts(localStorage.getItem(REPLY_STORAGE_KEY)), roomKey, id);
+    if (Object.keys(drafts).length) localStorage.setItem(REPLY_STORAGE_KEY, JSON.stringify(drafts));
+    else localStorage.removeItem(REPLY_STORAGE_KEY);
+  } catch {}
+}
+function storedReplyId(roomKey) {
+  try { return readReplyDrafts(localStorage.getItem(REPLY_STORAGE_KEY))[roomKey] || ""; } catch { return ""; }
 }
 let pendingAvatar = null;
 let pendingRoomAvatar = null;
@@ -1305,6 +1320,14 @@ function followMovedRooms(movedRooms) {
   for (const [from, to] of Object.entries(movedRooms || {})) {
     const draft = loadDraft(from);
     if (draft) { saveDraft(to, draft); saveDraft(from, ""); }
+    const reply = replyTargets.get(from);
+    const replyId = reply?.id || storedReplyId(from);
+    if (replyId) {
+      if (reply) replyTargets.set(to, reply);
+      replyTargets.delete(from);
+      storeReplyId(to, replyId);
+      storeReplyId(from, "");
+    }
     try {
       if (localStorage.getItem(ACTIVE_ROOM_KEY) === from) localStorage.setItem(ACTIVE_ROOM_KEY, to);
     } catch {}
@@ -1753,8 +1776,8 @@ async function openRoom(roomKey) {
   if (!room) return;
 
   resetMessageSearch();
-  replyTarget = null;
-  $("reply-bar").style.display = "none";
+  // The reply that goes with this room's draft, or none.
+  showReplyBar(replyTargets.get(roomKey) || null);
 
   // Capture unread state before clearing for "New Messages" divider
   const hasUnread = (room.unreadCount || 0) > 0;
@@ -1787,6 +1810,7 @@ async function openRoom(roomKey) {
     S.messages[roomKey] = extractReactions(roomKey, merged);
     if (ticket !== openRoomTicket) return;
     renderMessages(roomKey, true, lastReadTs);
+    restoreStoredReply(roomKey);
 
     const _roomNow = S.rooms[roomKey];
     if (_roomNow?.name && _roomNow.name !== roomKey.slice(0, 8) + "...") {
@@ -2409,20 +2433,46 @@ function showMsgInfo(e, msg) {
   setTimeout(() => document.addEventListener("click", dismiss), 100);
 }
 
+function replyTargetFor(msg) {
+  return { id: msg.id, sender: msg.sender, sn: msg.senderName || msg.sender, text: replyDisplayText(msg) };
+}
+
 function setReply(msg) {
-  const displayName = isOwnId(msg.sender) ? "You" : (msg.senderName || msg.sender);
-  const actualName = msg.senderName || msg.sender;
-  const replyText = replyDisplayText(msg);
-  replyTarget = { id: msg.id, sender: msg.sender, sn: actualName, text: replyText };
-  $("reply-preview").innerHTML = `<span class="reply-author">${esc(displayName)}</span>${esc(replyText.slice(0, 100))}`;
-  $("reply-bar").style.display = "flex";
+  if (!S.activeRoom || !msg?.id) return;
+  setReplyTarget(S.activeRoom, replyTargetFor(msg));
   $("message-input").focus();
 }
 
-$("reply-cancel")?.addEventListener("click", () => {
-  replyTarget = null;
-  $("reply-bar").style.display = "none";
-});
+// A room's reply, set or cleared (null), and shown when the room is open.
+function setReplyTarget(roomKey, target) {
+  if (!roomKey) return;
+  if (target) replyTargets.set(roomKey, target);
+  else replyTargets.delete(roomKey);
+  storeReplyId(roomKey, target?.id || "");
+  if (roomKey === S.activeRoom) showReplyBar(target);
+}
+
+function showReplyBar(target) {
+  if (!target) {
+    $("reply-bar").style.display = "none";
+    return;
+  }
+  const displayName = isOwnId(target.sender) ? "You" : (target.sn || target.sender);
+  $("reply-preview").innerHTML = `<span class="reply-author">${esc(displayName)}</span>${esc(String(target.text || "").slice(0, 100))}`;
+  $("reply-bar").style.display = "flex";
+}
+
+// After the page was loaded again, a reply comes back from the message's id
+// once the chat is there. One no longer in the chat is let go.
+function restoreStoredReply(roomKey) {
+  if (replyTargets.has(roomKey)) return;
+  const id = storedReplyId(roomKey);
+  if (!id) return;
+  const msg = (S.messages[roomKey] || []).find((m) => m.id === id && m.type !== "system");
+  setReplyTarget(roomKey, msg ? replyTargetFor(msg) : null);
+}
+
+$("reply-cancel")?.addEventListener("click", () => setReplyTarget(S.activeRoom, null));
 
 function appendSystemMsg(roomKey, text) {
   if (!S.messages[roomKey]) S.messages[roomKey] = [];
@@ -3150,7 +3200,10 @@ $("message-form")?.addEventListener("submit", async (e) => {
   resizeMessageField();
   saveDraft(roomKey, "");
   const body = { message: msg };
-  if (replyTarget) { body.replyTo = replyTarget; replyTarget = null; $("reply-bar").style.display = "none"; }
+  const reply = replyTargets.get(roomKey) || null;
+  if (reply) { body.replyTo = reply; setReplyTarget(roomKey, null); }
+  // Not sent: the reply comes back with the words, unless another was picked.
+  const keepReply = () => { if (reply && !replyTargets.has(roomKey)) setReplyTarget(roomKey, reply); };
   try {
     const resp = await chat.sendMessage(roomKey, body);
     if (resp.sent) appendMessage(roomKey, resp.sent);
@@ -3160,6 +3213,7 @@ $("message-form")?.addEventListener("submit", async (e) => {
     // Check for moderation block (403)
     if (err?.status === 403 && err?.moderation === true) {
       saveDraft(roomKey, savedMsg);
+      keepReply();
       if (S.activeRoom === roomKey) {
         input.value = savedMsg;
         resizeMessageField();
@@ -3176,6 +3230,7 @@ $("message-form")?.addEventListener("submit", async (e) => {
     } else {
       // Anything else went nowhere, so the words come back and the reason shows.
       saveDraft(roomKey, savedMsg);
+      keepReply();
       if (S.activeRoom === roomKey) {
         input.value = savedMsg;
         resizeMessageField();
