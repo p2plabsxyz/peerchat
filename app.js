@@ -29,7 +29,7 @@ import { shouldRerenderMessages } from "./lib/message-sync.js";
 import { joinsGroup } from "./lib/message-groups.js";
 import { createSoundGate } from "./lib/sound-gate.js";
 import { attachmentKind } from "./lib/render-rules.js";
-import { applyInlineFormatting, readHeading, splitCodeFences } from "./lib/message-format.js";
+import { applyInlineFormatting, findLinks, readHeading, splitCodeFences } from "./lib/message-format.js";
 import { DecryptedUrlCache, RoomRefs } from "./lib/attachment-cache.js";
 import {
   describeTooManyFiles,
@@ -849,24 +849,19 @@ function proseHtml(text) {
   )).join("");
 }
 
-// hs:// is how a P2PMD note is shared. It stayed plain text here while the
-// phone made it a link; the browser opens P2PMD with the key in the join box.
+// The links in a line (lib/message-format.js findLinks): never inside inline
+// `code`, which goes on as text and is made code with the other marks.
 function linkifyLine(text) {
-  const re = /(https?|hs|hyper|ipfs|ipns|peersky|bt|bittorrent):\/\/[^\s<>"']+|magnet:\?[^\s<>"']+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
   const parts = [];
-  let last = 0, m;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push(mentionizeEscapedPlain(esc(text.slice(last, m.index))));
-    // A full stop, comma or closing mark after a link ends the sentence or
-    // the **bold** around it, not the address.
-    const url = m[0].replace(/[.,;:!?'"*~]+$/, "") || m[0];
-    re.lastIndex = m.index + url.length;
+  let last = 0;
+  for (const { start, end, url } of findLinks(text)) {
+    if (start > last) parts.push(mentionizeEscapedPlain(esc(text.slice(last, start))));
     if (url.includes('@') && !url.includes('://')) {
       parts.push(`<a href="mailto:${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`);
     } else {
       parts.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`);
     }
-    last = re.lastIndex;
+    last = end;
   }
   if (last < text.length) parts.push(mentionizeEscapedPlain(esc(text.slice(last))));
   return parts.join("");
