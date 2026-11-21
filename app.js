@@ -48,6 +48,7 @@ import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
 import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
 import { isLongMessage } from "./lib/read-more.js";
+import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
 import {
   findMatch,
   queryMatcher,
@@ -209,24 +210,14 @@ function peerIdEq(a, b) {
   return String(a || "").toLowerCase() === String(b || "").toLowerCase();
 }
 
-function formatTime(ts) {
-  const d = Math.floor((Date.now() - ts) / 1000);
-  if (d < 60) return "now";
-  if (d < 3600) return Math.floor(d / 60) + "m";
-  if (d < 86400) return Math.floor(d / 3600) + "h";
-  if (d < 604800) return Math.floor(d / 86400) + "d";
-  const dt = new Date(ts);
-  return dt.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
 function formatDate(ts) {
   if (!ts) return "";
   return new Date(ts).toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" });
 }
 
-function dateLabelFor(ts) {
+function dateLabelFor(ts, nowMs = Date.now()) {
   const d = new Date(ts);
-  const now = new Date();
+  const now = new Date(nowMs);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const msgDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const diff = (today - msgDay) / 86400000;
@@ -1533,7 +1524,7 @@ function makeSearchHitEl(hit) {
       <span class="room-name">${esc(name)}</span>
       <span class="room-preview search-snippet"><span class="search-sender">${esc(sender)}:</span> ${esc(before)}<mark>${esc(match)}</mark>${esc(after)}</span>
     </div>
-    <div class="room-meta"><span class="room-time">${esc(searchTimeLabel(hit.timestamp))}</span></div>
+    <div class="room-meta"><span class="room-time" data-time="${Number(hit.timestamp) || 0}" data-time-kind="found">${esc(searchTimeLabel(hit.timestamp))}</span></div>
   `;
   el.addEventListener("click", () => openFoundMessage(hit));
   return el;
@@ -1624,7 +1615,7 @@ function makeRoomEl(r, matcher = null) {
       <span class="room-preview">${esc(preview.slice(0, 60))}</span>
     </div>
     <div class="room-meta">
-      <span class="room-time">${r.lastMessage ? formatTime(r.lastMessage.timestamp) : ""}</span>
+      <span class="room-time"${r.lastMessage ? ` data-time="${Number(r.lastMessage.timestamp) || 0}"` : ""}>${r.lastMessage ? formatTime(r.lastMessage.timestamp) : ""}</span>
       <span class="room-state">
         ${r.unreadMentions > 0 ? `<span class="badge" title="${r.unreadMentions} unread mention${r.unreadMentions === 1 ? "" : "s"}">${r.unreadMentions} @</span>` : ""}
         ${r.unreadCount > 0 ? `<span class="badge${r.isMuted ? " badge-muted" : ""}" title="${r.unreadCount} unread message${r.unreadCount === 1 ? "" : "s"}">${r.unreadCount}</span>` : ""}
@@ -1918,6 +1909,8 @@ function renderMessages(roomKey, scrollToBottom = true, lastReadTs = 0) {
       lastDateLabel = label;
       const sep = document.createElement("div");
       sep.className = "date-separator";
+      sep.dataset.time = String(Number(m.timestamp) || 0);
+      sep.dataset.timeKind = "day";
       sep.textContent = label;
       container.appendChild(sep);
     }
@@ -2210,6 +2203,7 @@ function makeMsgEl(msg) {
 
   const time = document.createElement("div");
   time.className = "msg-time";
+  time.dataset.time = el.dataset.ts;
   time.textContent = formatTime(msg.timestamp);
   el.appendChild(time);
 
@@ -4568,6 +4562,7 @@ function chatOnScreen() {
 // a tab that was closed, is not on screen: its messages count as unread, as in
 // any other chat, instead of passing as read with nobody looking.
 function chatShownOrHidden(event) {
+  timeLabels.run();
   if (chatOnScreen()) {
     // Coming back from the background can find the stream gone; a tab switch
     // in a window that stayed open cannot.
@@ -4587,6 +4582,27 @@ function chatShownOrHidden(event) {
 }
 document.addEventListener("visibilitychange", chatShownOrHidden);
 document.addEventListener("peersky-tab-visibility", chatShownOrHidden);
+
+// Times like "now" and "5m" are put right as they change, and at once when the
+// page shows again after it was hidden or the computer slept. Only the words
+// change: nothing is drawn again, so nothing moves. See lib/time-labels.js.
+function refreshTimeLabels(now = Date.now()) {
+  let next = Infinity;
+  for (const el of document.querySelectorAll("[data-time]")) {
+    const ts = Number(el.dataset.time);
+    if (!(ts > 0)) continue;
+    const kind = el.dataset.timeKind || "ago";
+    const label = kind === "day" ? dateLabelFor(ts, now)
+      : kind === "found" ? searchTimeLabel(ts, now)
+        : formatTime(ts, now);
+    if (el.textContent !== label) el.textContent = label;
+    if (kind === "ago") next = Math.min(next, nextTimeChangeMs(ts, now));
+  }
+  return next;
+}
+const timeLabels = createTimeRefresher({ refresh: refreshTimeLabels, onScreen: chatOnScreen });
+timeLabels.run();
+window.addEventListener("focus", () => timeLabels.run());
 
 // fileName: the name a picture or video from a message was sent with, which it
 // downloads as. A profile or room picture has none and goes by hint.
