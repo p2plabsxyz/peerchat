@@ -51,6 +51,7 @@ import { isLongMessage } from "./lib/read-more.js";
 import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
 import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
 import { mayFocusComposer } from "./lib/composer-focus.js";
+import { copyableLink } from "./lib/link-copy.js";
 import {
   findMatch,
   queryMatcher,
@@ -2283,6 +2284,13 @@ function showMsgMenu(e, msg) {
   const file = !!attachmentKind(msg.message, msg);
   menu.querySelector('[data-action="download"]').style.display = file ? "" : "none";
   menu.querySelector('[data-action="copy-msg"]').style.display = file ? "none" : "";
+  // A link right-clicked in the text or its preview card copies its address,
+  // from the href linkify made, not the words shown. See lib/link-copy.js.
+  const link = file ? null : copyableLink(e.target?.closest?.(".msg-bubble-body a[href], a.link-preview[href]")?.getAttribute("href"));
+  menu._link = link?.text || "";
+  const copyLink = menu.querySelector('[data-action="copy-link"]');
+  copyLink.style.display = link ? "" : "none";
+  copyLink.textContent = link?.email ? "Copy Email Address" : "Copy Link";
   openMenuAt(menu, e.clientX, e.clientY);
 }
 
@@ -2299,6 +2307,7 @@ $("msg-menu")?.addEventListener("click", (e) => {
   }
   if (action === "reply") setReply(msg);
   if (action === "copy-msg") copyText(msg.message);
+  if (action === "copy-link" && menu._link) copyText(menu._link);
   if (action === "download") downloadAttachment(msg);
   if (action === "select") startSelecting(msg);
   if (action === "info") showMsgInfo(e, msg);
