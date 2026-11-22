@@ -43,7 +43,7 @@ import { scanMediaFile, scanMediaUrl } from "./lib/media-scanner.js";
 import { describeUploadFailure } from "./lib/upload-failure.js";
 import { assessLink, describeLinkRisk, extractFirstLink, LINK_SUSPICIOUS } from "./lib/link-safety.js";
 import { menuPosition } from "./lib/menu-position.js";
-import { findMentions, mentionQueryStart, mentionsPerson, personName } from "./lib/mentions.js";
+import { findMentions, mentionQueryStart, mentionsPerson, orderMentionCandidates, personName } from "./lib/mentions.js";
 import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
 import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
@@ -2608,13 +2608,17 @@ function appendMessage(roomKey, msg) {
   return true;
 }
 
-function patchRoomsForPeer(peerId, username, bio, peerAvatar, restrictKeys) {
+// When they joined comes only with their join, as the backend kept it. Taking
+// the moment their profile landed instead put anyone whose join this device
+// never heard at the top of @ as the newest in the room.
+function patchRoomsForPeer(peerId, username, bio, peerAvatar, restrictKeys, joinedAt) {
   const fillMember = (room) => {
     if (!room.members) room.members = {};
+    const at = Number.isFinite(joinedAt) && joinedAt > 0 ? joinedAt : room.members[peerId]?.joinedAt;
     room.members[peerId] = {
       ...(room.members[peerId] || {}),
       username, bio, avatar: peerAvatar,
-      joinedAt: room.members[peerId]?.joinedAt || Date.now(),
+      ...(at ? { joinedAt: at } : {}),
     };
   };
   const fillDM = (room) => {
@@ -2925,7 +2929,7 @@ function connectGlobalSSE() {
       // someone's devices together.
       S.peerProfiles[peerId] = { ...S.peerProfiles[peerId], username, bio, avatar: peerAvatar, updatedAt: Date.now() };
       if (isOnline) S.onlinePeers.add(peerId);
-      patchRoomsForPeer(peerId, username, bio, peerAvatar, peerRooms);
+      patchRoomsForPeer(peerId, username, bio, peerAvatar, peerRooms, data.joinedAt);
       refreshActiveChatForPeer(peerId, username, peerAvatar);
       updateRoomPeerCount(S.activeRoom);
       renderRoomList();
@@ -3305,12 +3309,16 @@ function buildMentionPopup() {
   const room = S.rooms[S.activeRoom];
   if (!room) { popup.classList.remove("open"); mentionIdx = -1; return; }
 
-  // Any word of a name, so "@Ana" finds "Test Ana"; whole names first.
+  // Any word of a name, so "@Ana" finds "Test Ana"; whole names first, then
+  // whoever is here, newest in the room first (lib/mentions.js).
   const startsName = (m) => m.username.toLowerCase().startsWith(query);
   const startsWord = (m) => m.username.toLowerCase().split(/\s+/).some((word) => word.startsWith(query));
-  const candidates = mentionPeople(room)
-    .filter((m) => startsName(m) || startsWord(m))
-    .sort((a, b) => Number(startsName(b)) - Number(startsName(a)));
+  const candidates = orderMentionCandidates(
+    mentionPeople(room)
+      .filter((m) => startsName(m) || startsWord(m))
+      .map((m) => ({ ...m, online: peerPresence(m.id) !== "offline", joinedAt: room.members?.[m.id]?.joinedAt })),
+    query
+  );
 
   if (candidates.length === 0) { popup.classList.remove("open"); mentionIdx = -1; return; }
 

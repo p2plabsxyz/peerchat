@@ -65,6 +65,6 @@ describe("who @ offers", () => {
 
   it("keeps a person's key when their profile changes while the page is open", () => {
     assert.match(app, /S\.peerProfiles\[peerId\] = \{ \.\.\.S\.peerProfiles\[peerId\], username, bio, avatar: peerAvatar, updatedAt: Date\.now\(\) \};/);
-    assert.match(app, /const candidates = mentionPeople\(room\)/);
+    assert.match(app, /const candidates = orderMentionCandidates\(\s*mentionPeople\(room\)/);
   });
 });

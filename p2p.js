@@ -3654,7 +3654,7 @@ export function initChat(sdk, options = {}) {
                   : announcedJoin,
               };
               debouncePersist();
-              broadcastGlobal("member-update", { peerId: joinPeerId, username: joinName, bio: clamp(msg.bio, MAX_BIO_LEN), avatar: sanitizeAvatar(msg.avatar), isOnline: true, rooms: [msg.roomKey] });
+              broadcastGlobal("member-update", { peerId: joinPeerId, username: joinName, bio: clamp(msg.bio, MAX_BIO_LEN), avatar: sanitizeAvatar(msg.avatar), isOnline: true, rooms: [msg.roomKey], joinedAt: room.members[joinPeerId].joinedAt });
               directChatBack(msg.roomKey, joinPeerId, announcedJoin);
             }
 
