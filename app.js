@@ -52,6 +52,7 @@ import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-la
 import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
 import { mayFocusComposer } from "./lib/composer-focus.js";
 import { copyableLink } from "./lib/link-copy.js";
+import { mimeFromName, openAction } from "./lib/file-open.js";
 import {
   findMatch,
   queryMatcher,
@@ -315,11 +316,27 @@ function openFileAttachment(wrap) {
   if (wrap.classList.contains("large-media-placeholder")) {
     expandLargeMedia(wrap);
   } else if (wrap.getAttribute("data-file-enc") === "1") {
-    resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), wrap.querySelector(".msg-file-attach-name")?.textContent)
-      .then((src) => window.open(src)).catch(() => alert("Could not decrypt this attachment."));
+    const name = wrap.querySelector(".msg-file-attach-name")?.textContent || "";
+    resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), name)
+      .then((src) => openDecrypted(src, name)).catch(() => alert("Could not decrypt this attachment."));
   } else {
     window.open(url);
   }
+}
+
+// A text file opens in a tab, as text. Anything else is saved under its own
+// name, where a blob of no known type was saved under the blob's id.
+function openDecrypted(src, name) {
+  if (openAction(name) === "tab") {
+    window.open(src);
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = src;
+  a.download = sanitizeDownloadFilename(name);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function isHyperFileUrl(url) {
@@ -693,12 +710,6 @@ async function toggleEmojiPanel() {
     p.textContent = "Could not load emoji keywords.";
     panel.appendChild(p);
   }
-}
-
-const MIME_BY_EXT = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", ogg: "video/ogg" };
-function mimeFromName(name) {
-  const ext = (name || "").split(".").pop().toLowerCase();
-  return MIME_BY_EXT[ext] || "application/octet-stream";
 }
 
 // Fetch, decrypt, and hand back a blob URL. Cached per attachment URL.
