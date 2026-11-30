@@ -715,11 +715,12 @@ async function toggleEmojiPanel() {
 
 // Fetch, decrypt, and hand back a blob URL. Cached per attachment URL.
 function resolveDecryptedUrl(url, roomKey, fileName) {
+  const type = mimeFromName(fileName);
   return decryptedUrls.get(url, roomKey, async () => {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error("HTTP " + resp.status);
-    return URL.createObjectURL(await decryptedBlob(resp, roomKey, mimeFromName(fileName)));
-  });
+    return URL.createObjectURL(await decryptedBlob(resp, roomKey, type));
+  }, type);
 }
 
 function encAttrs(roomKey) {
