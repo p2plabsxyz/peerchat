@@ -131,8 +131,10 @@
       <ul>
         <li><strong>Abuse filter</strong> (on by default): threats and targeted harassment.</li>
         <li><strong>Profanity &amp; slurs</strong> (on by default): a word list of slurs, profanity and explicit sexual terms.</li>
+        <li><strong>Adult links</strong> (on by default): links to known adult sites.</li>
+        <li><strong>Explicit pictures</strong> (on by default): pictures and video that look explicit, checked before they are sent.</li>
+        <li><strong>Violent or graphic pictures</strong> (on by default): pictures and video that look violent or graphic, checked before they are sent.</li>
         <li><strong>Spam rate limit</strong>: how many messages a peer may send in a 10-second window (5, 10 or 15).</li>
-        <li><strong>Adult domain blocklist</strong>: always on, not toggleable.</li>
       </ul>
       <p class="muted">
         In a group the filters read a file's name as well as the words, since the name shows in the chat list and
@@ -171,22 +173,26 @@
 
       <h2>What is blocked in groups</h2>
       <p class="muted">
-        In a group these are on from the start, with nothing to switch on. Whoever made the group can turn the
-        abuse filter and the profanity filter off for it in Edit room; the rest stay on. Every check runs on your
-        own device, and nothing about a check leaves it:
+        In a group these are on from the start, with nothing to switch on. Whoever made the group can turn any
+        of them off for it in Edit room. P2P Republic keeps its link and picture checks on. Every check runs on
+        your own device, and nothing about a check leaves it:
       </p>
       <ul>
-        <li><strong>Nudity in pictures and video</strong>: refused before it is sent, and checked again when it
-          arrives. Covers attachments, dropped files, your profile picture and a room picture.</li>
-        <li><strong>Violent or graphic pictures and video</strong>, such as gore: refused and checked the same
-          way.</li>
+        <li><strong>Nudity in pictures and video</strong>: refused before it is sent, on unless the group's maker
+          turns it off. Covers attachments and dropped files.</li>
+        <li><strong>Violent or graphic pictures and video</strong>, such as gore: the same, with its own switch.</li>
         <li><strong>Abuse and threats</strong> in text, on unless the group's maker turns it off.</li>
         <li><strong>Profanity and slurs</strong> in text, on unless the group's maker turns it off.</li>
-        <li><strong>Adult domain links</strong>, always, not toggleable.</li>
+        <li><strong>Adult domain links</strong>, on unless the group's maker turns it off.</li>
         <li><strong>Spam bursts</strong>, with a per-room rate limit.</li>
         <li><strong>Scam links</strong>: a link whose address is built to impersonate a real site is
           marked under its preview. The link still opens if you decide to open it.</li>
       </ul>
+      <p class="muted">
+        Whatever a group's settings say, a picture or video that looks explicit, violent or graphic arrives
+        hidden behind a warning you can open, and your profile picture and a room picture are checked for both,
+        since they show outside the group.
+      </p>
       <p class="muted">
         <strong>In a direct message</strong> the text filters are off: threats, slurs and adult links all go
         through. It is between the two of you, and either of you can block the other. A picture that looks
@@ -197,8 +203,9 @@
       <h2>Photos and videos</h2>
       <p class="muted">
         The filters above read text, and an attachment is only a link to encrypted bytes, so nothing in the room
-        ever reads the picture. Instead every photo and video you attach is checked on your own machine before it
-        is uploaded, and an explicit, violent or graphic one is refused rather than sent. Videos are sampled
+        ever reads the picture. Instead every photo and video you attach to a group is checked on your own machine
+        before it is uploaded, with the checks that group keeps on, and an explicit, violent or graphic one is
+        refused rather than sent. Videos are sampled
         across several frames. The models run locally and nothing about your files leaves the machine.
       </p>
       <p class="muted">

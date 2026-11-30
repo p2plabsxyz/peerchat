@@ -199,7 +199,13 @@ const DEFAULT_ROOM_MODERATION = {
   abuseFilter: true,
   nsfwFilter: true,
   spamRateLimit: 10,
+  adultDomainFilter: true,
+  explicitMediaFilter: true,
+  graphicMediaFilter: true,
 };
+// A group's creator can turn these off too. P2P Republic, the room everyone
+// starts in, keeps them on whatever its details say.
+const LINK_AND_PICTURE_CHECKS = ["adultDomainFilter", "explicitMediaFilter", "graphicMediaFilter"];
 
 // What a room's messages are checked against. directMessage is never stored
 // or sent: a room says nothing about it, a direct message just is one.
@@ -209,11 +215,15 @@ function roomModerationFor(roomKey) {
   return room?.moderation || null;
 }
 
-function sanitizeRoomModeration(input) {
-  if (!input || typeof input !== "object") return { ...DEFAULT_ROOM_MODERATION };
+function sanitizeRoomModeration(input, roomKey) {
   const out = { ...DEFAULT_ROOM_MODERATION };
-  if (input.abuseFilter === false) out.abuseFilter = false;
-  if (input.nsfwFilter === false) out.nsfwFilter = false;
+  if (!input || typeof input !== "object") return out;
+  for (const field of ["abuseFilter", "nsfwFilter", ...LINK_AND_PICTURE_CHECKS]) {
+    if (input[field] === false) out[field] = false;
+  }
+  if (PINNED_CREATOR_KEYS[roomKey]) {
+    for (const field of LINK_AND_PICTURE_CHECKS) out[field] = true;
+  }
   if (typeof input.spamRateLimit === "number") {
     out.spamRateLimit = Math.max(1, Math.min(50, Math.floor(input.spamRateLimit)));
   }
@@ -618,12 +628,13 @@ function loadData() {
       }
     }
 
-    // Rooms created before configurable moderation carry no settings. Without a
+    // Rooms created before configurable moderation carry no settings, and ones
+    // from before the link and picture checks carry only some. Without a
     // backfill they report null, which the UI shows as "Default settings" and
     // which every filter reads as "not disabled", so the room looks unconfigured
     // and unconfigurable at the same time.
-    for (const room of Object.values(savedData.rooms)) {
-      if (!room.moderation) room.moderation = { ...DEFAULT_ROOM_MODERATION };
+    for (const [id, room] of Object.entries(savedData.rooms)) {
+      room.moderation = sanitizeRoomModeration(room.moderation, id);
       room.members = capStoredMembers(room.members);
     }
 
@@ -1196,7 +1207,7 @@ function signDetails(roomKey) {
     bio: room.bio || "",
     link: room.link || "",
     avatar: room.avatar || "",
-    moderation: sanitizeRoomModeration(room.moderation),
+    moderation: sanitizeRoomModeration(room.moderation, roomKey),
     keyPair: signingKeys,
   });
   if (details) room.details = details;
@@ -1248,7 +1259,7 @@ function takeRoomDetails(roomKey, room, raw, avatar) {
   room.name = clamp(details.name, MAX_NAME_LEN) || room.name;
   room.bio = clamp(details.bio, MAX_BIO_LEN);
   room.link = clamp(details.link, MAX_LINK_LEN) || "";
-  room.moderation = sanitizeRoomModeration(details.moderation);
+  room.moderation = sanitizeRoomModeration(details.moderation, roomKey);
   if (!details.avatar) room.avatar = null;
   else if (pictureFits) room.avatar = picture;
   return true;
@@ -3998,7 +4009,7 @@ export function initChat(sdk, options = {}) {
               // Unsigned, as an older creator sends them, the room's settings
               // count only from the creator's own connection. `room.isHost` is
               // about us, not the sender.
-              const next = sanitizeRoomModeration(msg.moderation);
+              const next = sanitizeRoomModeration(msg.moderation, msg.roomKey);
               if (JSON.stringify(next) !== JSON.stringify(room.moderation)) {
                 room.moderation = next;
                 updated = true;
@@ -4843,7 +4854,7 @@ export async function handleChatRequest(req, sdk) {
           if (body.bio !== undefined) room.bio = clamp(body.bio, MAX_BIO_LEN);
           if (body.link !== undefined) room.link = clamp(body.link, MAX_LINK_LEN) || "";
           if (body.avatar !== undefined) room.avatar = sanitizeAvatar(body.avatar);
-          if (body.moderation !== undefined) room.moderation = sanitizeRoomModeration(body.moderation);
+          if (body.moderation !== undefined) room.moderation = sanitizeRoomModeration(body.moderation, roomKey);
           signDetails(roomKey);
           broadcastRoomMeta(roomKey);
         }

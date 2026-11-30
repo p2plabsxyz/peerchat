@@ -150,6 +150,19 @@
             <label>Profanity &amp; slurs</label>
             <label class="toggle"><input type="checkbox" id="mod-nsfw-filter" checked /><span class="slider"></span></label>
           </div>
+          <div class="field toggle-row">
+            <label>Adult links</label>
+            <label class="toggle"><input type="checkbox" id="mod-adult-filter" checked /><span class="slider"></span></label>
+          </div>
+          <div class="field toggle-row">
+            <label>Explicit pictures</label>
+            <label class="toggle"><input type="checkbox" id="mod-explicit-filter" checked /><span class="slider"></span></label>
+          </div>
+          <div class="field toggle-row">
+            <label>Violent or graphic pictures</label>
+            <label class="toggle"><input type="checkbox" id="mod-graphic-filter" checked /><span class="slider"></span></label>
+          </div>
+          <p class="modal-note">Off lets people send them here. Pictures that look explicit, violent or graphic still arrive hidden, with Show anyway.</p>
           <div class="field">
             <label>Spam rate limit (msgs per 10s)</label>
             <select id="mod-spam-limit" class="mod-select">
@@ -157,10 +170,6 @@
               <option value="10" selected>10 (default)</option>
               <option value="15">15</option>
             </select>
-          </div>
-          <div class="mod-info-row">
-            <span class="mod-info-label">Adult domains, NSFW, and violent/graphic</span>
-            <span class="mod-info-badge">Always blocked</span>
           </div>
           <div class="modal-actions">
             <button type="button" class="btn-secondary" data-close>Cancel</button>
@@ -249,6 +258,21 @@
           <div class="field toggle-row">
             <label>Profanity &amp; slurs</label>
             <label class="toggle"><input type="checkbox" id="edit-mod-nsfw-filter" /><span class="slider"></span></label>
+          </div>
+          <div id="edit-mod-link-picture" class="mod-checks">
+            <div class="field toggle-row">
+              <label>Adult links</label>
+              <label class="toggle"><input type="checkbox" id="edit-mod-adult-filter" /><span class="slider"></span></label>
+            </div>
+            <div class="field toggle-row">
+              <label>Explicit pictures</label>
+              <label class="toggle"><input type="checkbox" id="edit-mod-explicit-filter" /><span class="slider"></span></label>
+            </div>
+            <div class="field toggle-row">
+              <label>Violent or graphic pictures</label>
+              <label class="toggle"><input type="checkbox" id="edit-mod-graphic-filter" /><span class="slider"></span></label>
+            </div>
+            <p class="modal-note">Off lets people send them here. Pictures that look explicit, violent or graphic still arrive hidden, with Show anyway.</p>
           </div>
           <div class="field">
             <label>Spam rate limit (msgs per 10s)</label>

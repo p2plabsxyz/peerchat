@@ -886,6 +886,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .username-device { color: var(--muted); font-size: 0.9rem; white-space: nowrap; }
 .username-device[hidden] { display: none; }
 .toggle-row { flex-direction: row; align-items: center; justify-content: space-between; }
+/* Spaced as the form's own rows are. */
+.mod-checks { display: flex; flex-direction: column; gap: 0.65rem; }
+.mod-checks[hidden] { display: none; }
 .toggle { position: relative; width: 42px; height: 22px; }
 .toggle input { opacity: 0; width: 0; height: 0; }
 .slider {
@@ -1271,25 +1274,6 @@ a:hover { text-decoration: none; }
   outline: 1px solid var(--browser-theme-secondary-highlight);
   outline-offset: 1px;
 }
-.mod-info-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.3rem 0;
-}
-.mod-info-label {
-  font-size: 0.85rem;
-  color: var(--muted);
-}
-.mod-info-badge {
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-mix));
-  padding: 2px 8px;
-  border-radius: 10px;
-}
-
 /* Room info modal: moderation readout */
 .ri-moderation {
   width: 100%;

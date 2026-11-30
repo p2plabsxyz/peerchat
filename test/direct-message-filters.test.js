@@ -1,6 +1,7 @@
 // A direct message is two people, either of whom can block the other, so the
 // group filters stay out of it: threats, the word list and adult domain links
-// all pass. Groups keep every filter. The spam limit holds in both.
+// all pass. Groups keep the filters their creator left on. The spam limit
+// holds in both.
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -26,6 +27,8 @@ import { securePair, topicsFrame, wireRoom } from "./helpers.mjs";
 
 const GROUP = "d1".repeat(32);
 const DM = "d2".repeat(32);
+// A group whose creator turned the adult link check off.
+const OPEN = "d3".repeat(32);
 // A group whose keys rotate, which keeps a file's name inside the sealed body.
 const SEALED = makeRotatingRoomKey();
 const CAROL = SecretStream.keyPair(Buffer.alloc(32, 9));
@@ -53,8 +56,16 @@ describe("filters in a direct message", () => {
     assert.equal(checkContent("kys", null).flagged, true);
     assert.equal(checkContent("you ass", null).flagged, true);
     assert.equal(checkContent("see pornhub.com", null).flagged, true);
-    // A room's own settings cannot turn the adult domain list off.
+    // Turning the other two off leaves the adult domain list on.
     assert.equal(checkContent("see pornhub.com", { abuseFilter: false, nsfwFilter: false }).flagged, true);
+    assert.equal(checkContent("see pornhub.com", { adultDomainFilter: true }).flagged, true);
+  });
+
+  it("let adult domain links through in a group whose creator turned that check off, and nothing else", () => {
+    const open = { abuseFilter: true, nsfwFilter: true, spamRateLimit: 10, adultDomainFilter: false };
+    assert.equal(checkContent("see pornhub.com", open).flagged, false);
+    assert.equal(checkContent("kys", open).flagged, true);
+    assert.equal(checkContent("you ass", open).flagged, true);
   });
 
   it("still count spam", () => {
@@ -121,6 +132,7 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
         [GROUP]: room(GROUP, "Launch crew"),
         [DM]: room(DM, "carol", { isHost: false, isDM: true, dmWith: short(CAROL), dmWithKey: full(CAROL), pendingAcceptance: false }),
         [SEALED]: room(SEALED, "Night shift", { chain: newKeyChain() }),
+        [OPEN]: room(OPEN, "Open mic", { moderation: { abuseFilter: true, nsfwFilter: true, spamRateLimit: 10, adultDomainFilter: false } }),
       },
     }));
     initChat(sdk, { storagePath: path.join(dir, "chat.json") });
@@ -132,7 +144,7 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
 
     const pair = await securePair({ clientKeyPair: CAROL });
     carol = { pair, frames: [], transport: null };
-    swarm.emit("connection", pair.serverStream, { topics: [deriveTopic(GROUP), deriveTopic(DM), deriveTopic(SEALED)] });
+    swarm.emit("connection", pair.serverStream, { topics: [deriveTopic(GROUP), deriveTopic(DM), deriveTopic(SEALED), deriveTopic(OPEN)] });
     let buffer = "";
     await new Promise((opened) => {
       carol.transport = attachChatTransport(pair.clientStream, (raw) => {
@@ -144,9 +156,10 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
     });
     carol.send = (frame) => carol.transport.send(typeof frame === "string" ? frame : JSON.stringify(frame) + "\n");
     for (let i = 0; i < 100 && !carol.frames.some((f) => f.type === "topics"); i++) await sleep(50);
-    carol.send(topicsFrame(pair.clientStream, [GROUP, DM, SEALED]));
+    carol.send(topicsFrame(pair.clientStream, [GROUP, DM, SEALED, OPEN]));
     for (let i = 0; i < 100 && carol.frames.filter((f) => f.type === "room-meta").length < 2; i++) await sleep(50);
     carol.send({ type: "join", room: wireRoom(GROUP), peerId: short(CAROL), username: "carol", ts: Date.now() });
+    carol.send({ type: "join", room: wireRoom(OPEN), peerId: short(CAROL), username: "carol", ts: Date.now() });
     await sleep(200);
   });
 
@@ -178,6 +191,29 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
     }
     assert.ok(notice, "a moderation notice");
     assert.equal((await history(GROUP)).some((m) => m.id === id), false);
+  });
+
+  // The sender's device let it go because the room allows it, so this one takes
+  // it too, though it would refuse that link in a room of its own.
+  it("lands in a group whose creator turned adult links off, but a threat there does not", async () => {
+    const link = randomBytes(16).toString("hex");
+    carol.send({ room: wireRoom(OPEN), id: link, sender: short(CAROL), sn: "carol", ts: Date.now(), ...encryptMsg("see pornhub.com", OPEN) });
+    let found;
+    for (let i = 0; i < 60 && !found; i++) {
+      found = (await history(OPEN)).find((m) => m.id === link);
+      if (!found) await sleep(50);
+    }
+    assert.ok(found, "the link is in the room");
+    assert.equal(found.message ?? found.text, "see pornhub.com");
+
+    const threat = randomBytes(16).toString("hex");
+    carol.send({ room: wireRoom(OPEN), id: threat, sender: short(CAROL), sn: "carol", ts: Date.now(), ...encryptMsg("kys", OPEN) });
+    let notice;
+    for (let i = 0; i < 60 && !notice; i++) {
+      notice = (await history(OPEN)).find((m) => m.type === "system" && m.moderationNotice && m.id?.startsWith(`mod-${threat}`));
+      if (!notice) await sleep(50);
+    }
+    assert.ok(notice, "a moderation notice for the threat");
   });
 
   // A file's name shows in the chat list and in search as well as on the file, so

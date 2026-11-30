@@ -310,7 +310,7 @@ export function checkAdultDomains(text) {
 }
 
 // Run content filters without changing moderation state.
-// roomMod is optional: { abuseFilter, nsfwFilter, spamRateLimit, directMessage }
+// roomMod is optional: { abuseFilter, nsfwFilter, adultDomainFilter, spamRateLimit, directMessage }
 export function checkContent(text, roomMod) {
   // A direct message is two people, either of whom can block the other, so
   // the group filters stay out of it: threats, the word list and adult domain
@@ -336,9 +336,11 @@ export function checkContent(text, roomMod) {
     if (nsfw.flagged) return nsfw;
   }
 
-  const adultDomain = checkAdultDomains(text);
-  if (adultDomain.flagged) {
-    return { flagged: true, reason: `adult domain link (${adultDomain.domain})` };
+  if (roomMod?.adultDomainFilter !== false) {
+    const adultDomain = checkAdultDomains(text);
+    if (adultDomain.flagged) {
+      return { flagged: true, reason: `adult domain link (${adultDomain.domain})` };
+    }
   }
 
   return { flagged: false, reason: "" };

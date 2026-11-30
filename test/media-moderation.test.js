@@ -17,6 +17,8 @@ import {
   MEDIA_BLOCKED,
   MEDIA_GRAPHIC,
   MEDIA_UNSCANNED,
+  mediaChecksFor,
+  mediaVerdict,
   normalizeMediaVerdict,
   screenUploadBatch,
   verdictFromPredictions,
@@ -90,6 +92,32 @@ describe("media moderation", () => {
     assert.match(decision.reason, /"b\.png" looks violent or graphic/);
   });
 
+  it("runs the picture checks a group's creator left on, and both everywhere else", () => {
+    const explicit = [{ className: "Porn", probability: 0.9 }, { className: "Neutral", probability: 0.1 }];
+    const clean = [{ className: "Neutral", probability: 0.95 }];
+    const gory = { NSFL: 0.8, NSFW: 0.05, SFW: 0.15 };
+    const calm = { NSFL: 0.02, NSFW: 0.02, SFW: 0.96 };
+
+    assert.equal(mediaVerdict(explicit, gory), MEDIA_BLOCKED);
+    assert.equal(mediaVerdict(explicit, gory, { explicit: true, graphic: true }), MEDIA_BLOCKED);
+    // Explicit off: a picture that is also violent is still refused for that.
+    assert.equal(mediaVerdict(explicit, gory, { explicit: false, graphic: true }), MEDIA_GRAPHIC);
+    assert.equal(mediaVerdict(explicit, calm, { explicit: false, graphic: true }), MEDIA_ALLOWED);
+    assert.equal(mediaVerdict(clean, gory, { explicit: true, graphic: false }), MEDIA_ALLOWED);
+    assert.equal(mediaVerdict(explicit, gory, { explicit: true, graphic: false }), MEDIA_BLOCKED);
+    assert.equal(mediaVerdict(explicit, gory, { explicit: false, graphic: false }), MEDIA_UNSCANNED);
+
+    const group = (moderation) => ({ isDM: false, moderation });
+    assert.deepEqual(mediaChecksFor(group({})), { explicit: true, graphic: true });
+    // A room from before the checks could be turned off has both.
+    assert.deepEqual(mediaChecksFor(group(undefined)), { explicit: true, graphic: true });
+    assert.deepEqual(mediaChecksFor(undefined), { explicit: true, graphic: true });
+    assert.deepEqual(mediaChecksFor(group({ explicitMediaFilter: false })), { explicit: false, graphic: true });
+    assert.deepEqual(mediaChecksFor(group({ graphicMediaFilter: false })), { explicit: true, graphic: false });
+    assert.equal(mediaChecksFor(group({ explicitMediaFilter: false, graphicMediaFilter: false })), null);
+    assert.equal(mediaChecksFor({ isDM: true, moderation: {} }), null);
+  });
+
   it("stops the whole batch when one file is refused", () => {
     const ok = [{ fileName: "a.png", verdict: MEDIA_ALLOWED }, { fileName: "b.png", verdict: MEDIA_UNSCANNED }];
     assert.equal(screenUploadBatch(ok).allowed, true);
@@ -154,7 +182,7 @@ describe("media moderation", () => {
     // Scan all, decide once, then upload. Uploading as we go would leave half
     // a batch in the room when the third file is refused.
     // Anchor on the real call, not the bare name, so a comment cannot fool it.
-    const scanAt = handler.indexOf("await scanMediaFile(file)");
+    const scanAt = handler.indexOf("await scanMediaFile(file, checks)");
     const uploadAt = handler.indexOf("await uploadAndSendFile(file, roomKey, { forwarded })");
     assert.ok(scanAt > -1 && uploadAt > scanAt, "the upload must come after the scan");
     assert.match(handler, /screenUploadBatch/);
@@ -221,9 +249,10 @@ describe("media moderation", () => {
     const fn = app.slice(app.indexOf("async function screenAndUploadFiles"), app.indexOf("async function refuseUnsafePicture"));
 
     // Asked of the chat the files go to, which for a forwarded file is not the
-    // one on screen.
-    const guard = fn.indexOf("if (!S.rooms[roomKey]?.isDM)");
-    const scan = fn.indexOf("await scanMediaFile(file)");
+    // one on screen, with the checks its creator left on.
+    assert.match(fn, /const checks = mediaChecksFor\(S\.rooms\[roomKey\]\);\s*\n\s*if \(checks\) \{/);
+    const guard = fn.indexOf("if (checks)");
+    const scan = fn.indexOf("await scanMediaFile(file, checks)");
     const upload = fn.indexOf("await uploadAndSendFile(file, roomKey, { forwarded })");
     assert.ok(guard > -1, "the direct message case has to be asked about");
     assert.ok(guard < scan, "the scan sits inside the guard");
@@ -232,8 +261,9 @@ describe("media moderation", () => {
     // The batch cap is not a content check, so it applies either way.
     assert.ok(fn.indexOf("isTooManyFiles(files.length)") < guard);
 
-    // A profile or room picture goes to everyone, so that one is untouched.
-    assert.match(app, /async function refuseUnsafePicture\(file\)/);
+    // A profile or room picture shows outside the room, so it gets both checks
+    // whatever the room says.
+    assert.match(app, /async function refuseUnsafePicture\(file\) \{\s*\n\s*const decision = screenUploadBatch\(\[\{ fileName: file\.name, verdict: await scanMediaFile\(file\) \}\]\);/);
   });
 
   // Hiding a picture is a warning, not a verdict. The classifier is wrong often

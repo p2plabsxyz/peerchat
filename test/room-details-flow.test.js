@@ -3,13 +3,14 @@
 // change, from anyone; nobody else can change them.
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import crypto from "hypercore-crypto";
 
 import { handleChatRequest, initChat, deriveTopic } from "../p2p.js";
+import { PRE_JOINED_ROOM_KEY } from "../rooms.js";
 import { attachChatTransport } from "../transport.js";
 import { makeCreatorRoomKey } from "../lib/room-move.js";
 import { avatarHash, checkRoomDetails, signRoomDetails } from "../lib/room-details.js";
@@ -24,6 +25,11 @@ const MEMBER = pair(81);
 const SECOND = pair(82);
 const FORGER = pair(83);
 const PICTURE = "data:image/png;base64,iVBORw0KGgo=";
+const ALL_ON = {
+  abuseFilter: true, nsfwFilter: true, spamRateLimit: 10,
+  adultDomainFilter: true, explicitMediaFilter: true, graphicMediaFilter: true,
+};
+const LINKS_AND_PICTURES_OFF = { adultDomainFilter: false, explicitMediaFilter: false, graphicMediaFilter: false };
 
 const swarm = new EventEmitter();
 swarm.flush = async () => {};
@@ -114,6 +120,9 @@ before(() => {
       [CLUB.roomKey]: theirs(CLUB.roomKey, "Club", CREATOR_KEY),
       [LATER.roomKey]: theirs(LATER.roomKey, "Later"),
       [OLDER.roomKey]: theirs(OLDER.roomKey, "Older", CREATOR_KEY),
+      // As a device from before the link and picture checks has it, or one
+      // somebody wrote by hand.
+      [PRE_JOINED_ROOM_KEY]: { ...theirs(PRE_JOINED_ROOM_KEY, "Peer-to-Peer Republic"), moderation: { ...ALL_ON, ...LINKS_AND_PICTURES_OFF } },
     },
   }));
   initChat(sdk, { storagePath: path.join(dir, "chat.json"), keyPair: DEVICE });
@@ -159,6 +168,21 @@ describe("a room this device made", () => {
     assert.equal(listed.name, "Reading club");
     assert.equal(listed.avatar, PICTURE);
   });
+
+  it("can have its link and picture checks turned off, signed like the rest", async () => {
+    const seen = member.of("room-meta", roomKey).length;
+    const changed = await call("update-room", "POST", {
+      moderation: { abuseFilter: true, nsfwFilter: true, spamRateLimit: 10, adultDomainFilter: false, graphicMediaFilter: false },
+    }, roomKey);
+    assert.equal(changed.status, 200);
+    const meta = await eventually(
+      () => member.of("room-meta", roomKey).slice(seen).find((frame) => frame.details?.moderation.adultDomainFilter === false),
+      "the change",
+    );
+    assert.deepEqual(meta.details.moderation, { ...ALL_ON, adultDomainFilter: false, graphicMediaFilter: false });
+    assert.ok(checkRoomDetails({ topic: wireRoom(roomKey), creatorKey: DEVICE_KEY, details: meta.details }));
+    assert.deepEqual((await roomNamed(roomKey)).moderation, { ...ALL_ON, adultDomainFilter: false, graphicMediaFilter: false });
+  });
 });
 
 describe("a room somebody else made", () => {
@@ -179,7 +203,7 @@ describe("a room somebody else made", () => {
       return listed?.name === "Club renamed" ? listed : null;
     }, "the signed details");
     assert.equal(room.avatar, PICTURE);
-    assert.deepEqual(room.moderation, { abuseFilter: true, nsfwFilter: false, spamRateLimit: 15 });
+    assert.deepEqual(room.moderation, { ...ALL_ON, nsfwFilter: false, spamRateLimit: 15 });
     const passed = await eventually(() => second.of("room-meta", CLUB.roomKey).find((frame) => frame.details?.v === 10), "the details passed on");
     assert.deepEqual(passed.details, details);
     assert.equal(passed.avatar, PICTURE);
@@ -194,6 +218,24 @@ describe("a room somebody else made", () => {
     assert.equal(room.name, "Club renamed");
     assert.equal(room.bio, "");
     assert.equal(room.moderation.abuseFilter, true);
+  });
+
+  it("takes the link and picture checks its creator turned off, from them and nobody else", async () => {
+    member.send({ type: "room-meta", room: wireRoom(CLUB.roomKey), name: "Club", details: signedBy(FORGER, CLUB.roomKey, { v: 60, name: "Club renamed", moderation: { ...ALL_ON, ...LINKS_AND_PICTURES_OFF } }) });
+    member.send({ type: "room-meta", room: wireRoom(CLUB.roomKey), name: "Club", moderation: { ...ALL_ON, ...LINKS_AND_PICTURES_OFF } });
+    await sleep(400);
+    assert.deepEqual((await roomNamed(CLUB.roomKey)).moderation, { ...ALL_ON, nsfwFilter: false, spamRateLimit: 15 });
+
+    const details = signedBy(CREATOR, CLUB.roomKey, { v: 20, name: "Club renamed", moderation: { ...ALL_ON, explicitMediaFilter: false } });
+    second.send({ type: "room-meta", room: wireRoom(CLUB.roomKey), name: "Club renamed", details });
+    await eventually(async () => (await roomNamed(CLUB.roomKey)).moderation.explicitMediaFilter === false, "the creator's change");
+    assert.deepEqual((await roomNamed(CLUB.roomKey)).moderation, { ...ALL_ON, explicitMediaFilter: false });
+    const passed = await eventually(() => member.of("room-meta", CLUB.roomKey).find((frame) => frame.details?.v === 20), "the details passed on");
+    assert.deepEqual(passed.details, details);
+  });
+
+  it("keeps the link and picture checks on in P2P Republic, whatever it is told", async () => {
+    assert.deepEqual((await roomNamed(PRE_JOINED_ROOM_KEY)).moderation, ALL_ON);
   });
 
   it("keeps details that came before it knew who made the room, and takes them once it does", async () => {
@@ -220,5 +262,35 @@ describe("a room somebody else made", () => {
     assert.equal((await roomNamed(CLUB.roomKey)).name, "Club renamed");
     // Pinning and muting stay anyone's own.
     assert.equal((await call("update-room", "POST", { isMuted: true }, CLUB.roomKey)).status, 200);
+  });
+});
+
+// "Adult domains, NSFW, and violent/graphic: Always blocked" became three
+// switches of their own, next to the two text filters.
+describe("a room's checks on screen", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+  it("are switches in the create form and in Edit room, all on to start", () => {
+    for (const id of ["abuse-filter", "nsfw-filter", "adult-filter", "explicit-filter", "graphic-filter"]) {
+      assert.match(page, new RegExp(`<input type="checkbox" id="mod-${id}" checked />`));
+      assert.match(page, new RegExp(`<input type="checkbox" id="edit-mod-${id}" />`));
+      assert.match(app, new RegExp(`\\["${id}", "\\w+", "[^"]+"\\]`));
+    }
+    assert.match(app, /body\.moderation = \{\s+\.\.\.readRoomChecks\("mod-"\),/);
+    assert.match(app, /moderation: \{\s+\.\.\.readRoomChecks\("edit-mod-"\),/);
+    assert.match(app, /fillRoomChecks\("edit-mod-", moderation\);/);
+    assert.doesNotMatch(page + app, /Always blocked|always blocked/);
+  });
+
+  it("leave P2P Republic's link and picture checks out of its Edit room", () => {
+    assert.match(page, /<div id="edit-mod-link-picture" class="mod-checks">[\s\S]*?edit-mod-adult-filter[\s\S]*?edit-mod-explicit-filter[\s\S]*?edit-mod-graphic-filter[\s\S]*?<\/div>\s*<\/div>/);
+    assert.match(app, /\$\("edit-mod-link-picture"\)\.hidden = roomKey === PRE_JOINED_ROOM_KEY;/);
+  });
+
+  it("say in Room info which are on", () => {
+    const info = app.slice(app.indexOf("function renderModerationInfo"), app.indexOf('$("chat-header-main")'));
+    assert.match(info, /ROOM_CHECKS\.map\(\(\[, field, label\]\) =>/);
+    assert.match(info, /moderation\[field\] !== false \? "on" : "off"/);
   });
 });

@@ -88,6 +88,9 @@ describe("room moderation settings", () => {
       abuseFilter: true,
       nsfwFilter: true,
       spamRateLimit: 10,
+      adultDomainFilter: true,
+      explicitMediaFilter: true,
+      graphicMediaFilter: true,
     });
   });
 
@@ -110,6 +113,9 @@ describe("room moderation settings", () => {
       abuseFilter: true,
       nsfwFilter: true,
       spamRateLimit: 10,
+      adultDomainFilter: true,
+      explicitMediaFilter: true,
+      graphicMediaFilter: true,
     });
   });
 

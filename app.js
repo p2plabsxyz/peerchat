@@ -37,6 +37,7 @@ import {
   MAX_UPLOAD_BATCH,
   MEDIA_GRAPHIC,
   isRefusedMedia,
+  mediaChecksFor,
   screenUploadBatch,
 } from "./lib/media-moderation.js";
 import { scanMediaFile, scanMediaUrl } from "./lib/media-scanner.js";
@@ -3170,8 +3171,7 @@ $("create-room-form")?.addEventListener("submit", async (e) => {
     const body = { name, bio: $("new-room-bio").value.trim(), link: $("new-room-link").value.trim() };
     if (pendingRoomAvatar) body.avatar = pendingRoomAvatar;
     body.moderation = {
-      abuseFilter: $("mod-abuse-filter")?.checked ?? true,
-      nsfwFilter: $("mod-nsfw-filter")?.checked ?? true,
+      ...readRoomChecks("mod-"),
       spamRateLimit: parseInt($("mod-spam-limit")?.value || "10", 10) || 10,
     };
     const { roomKey } = await chat.createRoom(body);
@@ -3184,8 +3184,7 @@ $("create-room-form")?.addEventListener("submit", async (e) => {
     $("new-room-bio").value = "";
     $("new-room-link").value = "";
     pendingRoomAvatar = null;
-    if ($("mod-abuse-filter")) $("mod-abuse-filter").checked = true;
-    if ($("mod-nsfw-filter")) $("mod-nsfw-filter").checked = true;
+    fillRoomChecks("mod-", {});
     if ($("mod-spam-limit")) $("mod-spam-limit").value = "10";
     saveDrafts().catch(() => {});
   } catch (err) { alert(err.message); }
@@ -3422,20 +3421,37 @@ $("message-input")?.addEventListener("blur", () => {
   setTimeout(() => { $("mention-popup")?.classList.remove("open"); mentionIdx = -1; }, 150);
 });
 
+// The checks a room's creator turns on or off: the switch in the create form
+// ("mod-" + id) and in Edit room ("edit-mod-" + id), the setting, and its name.
+const ROOM_CHECKS = [
+  ["abuse-filter", "abuseFilter", "Abuse filter"],
+  ["nsfw-filter", "nsfwFilter", "Profanity &amp; slurs"],
+  ["adult-filter", "adultDomainFilter", "Adult links"],
+  ["explicit-filter", "explicitMediaFilter", "Explicit pictures"],
+  ["graphic-filter", "graphicMediaFilter", "Violent or graphic pictures"],
+];
+
+function readRoomChecks(prefix) {
+  return Object.fromEntries(ROOM_CHECKS.map(([id, field]) => [field, $(prefix + id)?.checked ?? true]));
+}
+
+function fillRoomChecks(prefix, moderation) {
+  for (const [id, field] of ROOM_CHECKS) {
+    const input = $(prefix + id);
+    if (input) input.checked = moderation[field] !== false;
+  }
+}
+
 function renderModerationInfo(container, moderation) {
   container.innerHTML = "";
   if (!moderation) {
     container.innerHTML = '<span class="mod-setting-item">Default settings</span>';
     return;
   }
-  const items = [];
-  const abuse = moderation.abuseFilter !== false ? "on" : "off";
-  const nsfw = moderation.nsfwFilter !== false ? "on" : "off";
+  const items = ROOM_CHECKS.map(([, field, label]) =>
+    `<span class="mod-setting-item">${label}: <strong>${moderation[field] !== false ? "on" : "off"}</strong></span>`);
   const spamLimit = esc(String(moderation.spamRateLimit || 10));
-  items.push(`<span class="mod-setting-item">Abuse filter: <strong>${abuse}</strong></span>`);
-  items.push(`<span class="mod-setting-item">Profanity &amp; slurs: <strong>${nsfw}</strong></span>`);
   items.push(`<span class="mod-setting-item">Spam limit: <strong>${spamLimit}</strong> msgs/10s</span>`);
-  items.push(`<span class="mod-setting-item">Adult domains, NSFW, and violent/graphic: <strong>always blocked</strong></span>`);
   container.innerHTML = items.join("");
 }
 
@@ -3639,8 +3655,9 @@ function openEditRoom(roomKey) {
   $("edit-room-bio").value = room.bio || "";
   $("edit-room-link").value = room.link || "";
   $("edit-room-avatar-preview").src = avatar(room.name || roomKey.slice(0, 8), 64, room.avatar);
-  $("edit-mod-abuse-filter").checked = moderation.abuseFilter !== false;
-  $("edit-mod-nsfw-filter").checked = moderation.nsfwFilter !== false;
+  fillRoomChecks("edit-mod-", moderation);
+  // P2P Republic keeps its link and picture checks on (p2p.js).
+  $("edit-mod-link-picture").hidden = roomKey === PRE_JOINED_ROOM_KEY;
   $("edit-mod-spam-limit").value = String(moderation.spamRateLimit || 10);
   $("room-info-modal")?.classList.remove("open");
   openModal("edit-room-modal");
@@ -3674,8 +3691,7 @@ $("edit-room-form")?.addEventListener("submit", async (e) => {
       bio: $("edit-room-bio").value.trim(),
       link: $("edit-room-link").value.trim(),
       moderation: {
-        abuseFilter: $("edit-mod-abuse-filter").checked,
-        nsfwFilter: $("edit-mod-nsfw-filter").checked,
+        ...readRoomChecks("edit-mod-"),
         spamRateLimit: parseInt($("edit-mod-spam-limit").value || "10", 10) || 10,
       },
     };
@@ -4530,15 +4546,17 @@ async function screenAndUploadFiles(selected, { roomKey = S.activeRoom, forwarde
   if (sendBtn) sendBtn.disabled = true;
   try {
     // A room shows a picture to everyone in it at once, which is what the
-    // screen is for, forwarded ones too. A direct message reaches one person,
-    // who can block the sender, so it goes the way mobile sends it: unscreened.
-    if (!S.rooms[roomKey]?.isDM) {
+    // screen is for, forwarded ones too, with the checks its creator left on.
+    // A direct message reaches one person, who can block the sender, so it
+    // goes the way mobile sends it: unscreened.
+    const checks = mediaChecksFor(S.rooms[roomKey]);
+    if (checks) {
       // Every file is checked before any of them is uploaded, so a refusal
       // never leaves half a batch in the room.
       const screened = await Promise.all(files.map(async (file) => ({
         file,
         fileName: file.name,
-        verdict: await scanMediaFile(file),
+        verdict: await scanMediaFile(file, checks),
       })));
       const decision = screenUploadBatch(screened);
       if (!decision.allowed) {
