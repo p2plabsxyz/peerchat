@@ -48,6 +48,12 @@ const PAGE_PROBE_MS = 2_000;
 const PING_MS = 25_000;
 const SEEN_CAP = 10_000;
 const PERSIST_DELAY_MS = 2_000;
+// A write waits at least this many times as long as the last one took, so
+// writing takes no more than a twentieth of the time, and never longer than
+// PERSIST_MAX_DELAY_MS. A file with everyone met in a big room, and their
+// pictures, took long enough that a busy room kept the main process writing.
+const PERSIST_COST_SHARE = 20;
+const PERSIST_MAX_DELAY_MS = 10_000;
 const MAX_BLOCKED_PEERS = 500;
 // Comfortably under the 256 KB a receiver will accept, on this side and on mobile.
 const MEMBERS_LIST_MAX_BYTES = 192 * 1024;
@@ -274,6 +280,8 @@ let activeRoom = null;
 let activePage = null;
 const pageStreams = new Map();
 let persistTimer = null;
+// How long the last write of the file took. See debouncePersist.
+let persistCostMs = 0;
 let peerCountTimer = null;
 
 let chatSdk = null;
@@ -647,6 +655,7 @@ function clearRoomLeft(roomKey) {
 
 function persistData() {
   if (!dataPath || dataLocked) return;
+  const startedAt = Date.now();
   try {
     const seal = canSealFile();
     // Under the file's lock, or each under its own where there is none.
@@ -680,6 +689,7 @@ function persistData() {
     try {
       writeFileSync(temporary, text, { encoding: "utf8", mode: 0o600 });
       renameSync(temporary, dataPath);
+      persistCostMs = Date.now() - startedAt;
     } finally {
       try { rmSync(temporary, { force: true }); } catch {}
     }
@@ -690,10 +700,11 @@ function persistData() {
 
 function debouncePersist() {
   if (persistTimer) return;
+  const delay = Math.min(PERSIST_MAX_DELAY_MS, Math.max(PERSIST_DELAY_MS, persistCostMs * PERSIST_COST_SHARE));
   persistTimer = setTimeout(() => {
     persistTimer = null;
     persistData();
-  }, PERSIST_DELAY_MS);
+  }, delay);
 }
 
 function prunePeers() {
@@ -2297,6 +2308,12 @@ export function setPresenceIdle(idle) {
   const next = idle === true;
   if (next === localIdle) return;
   localIdle = next;
+  // Away, the computer may sleep or PeerSky quit: what waits is written now.
+  if (next && persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    persistData();
+  }
   for (const peer of peers) {
     if (peer.rooms.length && !peer.conn.destroyed) sharePresence(peer.conn);
   }
