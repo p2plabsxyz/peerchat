@@ -427,6 +427,8 @@ setPresenceIdle(false); // back
 
 PeerSky works it out in `src/peerchat-presence.js`. Without it everyone sees you as here whenever you are online. Group headers count people online, away or not; the member list and a person's card say which.
 
+Room info sorts its people as it opens, here first, then away, then gone, and keeps them in that order while it is open: a dot changes where it is, someone new goes at the end, someone gone is taken off, and each row is changed in place (`holdMemberOrder` in `lib/members.js`, as PeerSky Mobile does). Sorted again on every change, people jumped up and down and the pictures blinked for as long as a busy room's list was open.
+
 ### Theming
 
 `styles.css` imports [`browser://theme/vars.css`](https://github.com/p2plabsxyz/peersky-browser/blob/main/docs/Theme.md) and maps layout colors from **`--browser-theme-background`**, **`--browser-theme-text-color`**, **`--browser-theme-primary-highlight`**, **`--browser-theme-secondary-highlight`**, and **`--browser-theme-font-family`**, with Peersky extras (`--peersky-nav-background`, `--base02`, etc.) when present. The UI should follow PeerSky’s selected theme and stay compatible with other browsers that implement the same protocol.

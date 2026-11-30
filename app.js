@@ -9,7 +9,7 @@ import {
   splitDirectPeer,
 } from "./lib/invite.js";
 import { createQrMatrix } from "./lib/qrcode-matrix.js";
-import { buildDirectory, collapseMembers } from "./lib/members.js";
+import { buildDirectory, collapseMembers, holdMemberOrder, memberKey } from "./lib/members.js";
 import { nameNotice } from "./lib/notice-names.js";
 
 import { chat } from "./chat-api.js";
@@ -3455,6 +3455,56 @@ function renderModerationInfo(container, moderation) {
   container.innerHTML = items.join("");
 }
 
+// Room info's people, changed in place. Rebuilt on every change of anyone's
+// dot, each picture was loaded again and the list blinked; now a row is made
+// once per person and only what changed in it is touched.
+function showMemberRows(list, rows, people) {
+  const shown = new Set();
+  let at = list.firstChild;
+  for (const person of people) {
+    const key = memberKey({ username: person.name, id: person.id });
+    let row = rows.get(key);
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "member-row";
+      row.style.cursor = "pointer";
+      row.append(document.createElement("img"), document.createElement("span"), document.createElement("span"));
+      rows.set(key, row);
+    }
+    const [picture, name, dot] = row.children;
+    const src = avatar(person.name, 22, person.picture);
+    if (picture.getAttribute("src") !== src) picture.src = src;
+    if (name.textContent !== person.name) name.textContent = person.name;
+    if (dot.className !== `online-dot ${person.dot}`) dot.className = `online-dot ${person.dot}`;
+    row.onclick = () => { closeAllModals(); showUserInfo(person.id, person.name); };
+    let remove = row.querySelector(".member-remove");
+    if (person.removable && !remove) {
+      remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "member-remove";
+      remove.textContent = "Remove";
+      row.append(remove);
+    } else if (!person.removable && remove) {
+      remove.remove();
+      remove = null;
+    }
+    if (remove) {
+      remove.onclick = (ev) => {
+        ev.stopPropagation();
+        removeRoomMember(person.id, person.name);
+      };
+    }
+    if (row === at) at = at.nextSibling;
+    else list.insertBefore(row, at);
+    shown.add(key);
+  }
+  for (const [key, row] of rows) {
+    if (shown.has(key)) continue;
+    row.remove();
+    rows.delete(key);
+  }
+}
+
 $("chat-header-main")?.addEventListener("click", () => {
   if (!S.activeRoom) return;
   const room = S.rooms[S.activeRoom];
@@ -3485,14 +3535,18 @@ $("chat-header-main")?.addEventListener("click", () => {
   $("ri-creator").textContent = room.createdByName || room.createdBy || "Unknown";
   $("ri-date").textContent = formatDate(room.createdAt);
 
+  // Sorted as it opens, then held while it is open (holdMemberOrder), and
+  // each person's row kept and changed in place.
+  let heldOrder = null;
+  const memberRows = new Map();
+  $("ri-member-list").replaceChildren();
   const renderMemberList = (searchQuery = "") => {
     // Read the room each time rather than closing over it: a removal somebody
     // else made arrives as a room-update while this modal is open, and that is
     // exactly the moment the list has to redraw.
     const room = S.rooms[S.activeRoom];
     if (!room) return;
-    const memberList = $('ri-member-list');
-    memberList.innerHTML = "";
+    const people = [];
     let memberCount = 0;
     const query = searchQuery.toLowerCase().trim();
     
@@ -3501,13 +3555,7 @@ $("chat-header-main")?.addEventListener("click", () => {
       const dmProfile = S.peerProfiles[dmId] || {};
       const dmName = dmProfile.username || room.name || dmId;
       if (!query || dmName.toLowerCase().includes(query)) {
-        const dmAv = dmProfile.avatar || room.avatar || null;
-        const row = document.createElement("div");
-        row.className = "member-row";
-        row.innerHTML = `<img src="${esc(avatar(dmName, 22, dmAv))}" /><span>${esc(dmName)}</span><span class="online-dot ${peerPresence(dmId)}"></span>`;
-        row.style.cursor = "pointer";
-        row.addEventListener("click", () => { closeAllModals(); showUserInfo(dmId, dmName); });
-        memberList.appendChild(row);
+        people.push({ id: dmId, name: dmName, picture: dmProfile.avatar || room.avatar || null, dot: peerPresence(dmId), removable: false });
       }
       memberCount = 1;
     } else {
@@ -3534,44 +3582,35 @@ $("chat-header-main")?.addEventListener("click", () => {
       }
       // Here first, then away, then gone.
       const rank = (entry) => (entry.online ? (entry.idle ? 1 : 0) : 2);
-      const memberEntries = collapseMembers(rows).sort((a, b) => rank(a) - rank(b));
-      memberCount = memberEntries.length;
+      const held = holdMemberOrder(heldOrder, collapseMembers(rows).sort((a, b) => rank(a) - rank(b)));
+      heldOrder = held.keys;
+      memberCount = held.members.length;
       
-      for (const { id, m, online: isOn, idle: isIdle, username: memberName } of memberEntries) {
+      for (const { id, m, online: isOn, idle: isIdle, username: memberName } of held.members) {
         if (!query || memberName.toLowerCase().includes(query)) {
-          const row = document.createElement("div");
-          row.className = "member-row";
-          const memberAvatar = S.peerProfiles[id]?.avatar || m.avatar || null;
-          const dot = isOn ? (isIdle ? "idle" : "online") : "offline";
-          row.innerHTML = `<img src="${esc(avatar(memberName, 22, memberAvatar))}" /><span>${esc(memberName)}</span><span class="online-dot ${dot}"></span>`;
-          row.style.cursor = "pointer";
-          row.addEventListener("click", () => { closeAllModals(); showUserInfo(id, memberName); });
-
-          // Only whoever made the room, and never themselves.
-          if (room.isCreator && id !== S.profile?.id) {
-            const remove = document.createElement("button");
-            remove.type = "button";
-            remove.className = "member-remove";
-            remove.textContent = "Remove";
-            remove.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              removeRoomMember(id, memberName);
-            });
-            row.appendChild(remove);
-          }
-
-          memberList.appendChild(row);
+          people.push({
+            id,
+            name: memberName,
+            picture: S.peerProfiles[id]?.avatar || m.avatar || null,
+            dot: isOn ? (isIdle ? "idle" : "online") : "offline",
+            // Only whoever made the room, and never themselves.
+            removable: room.isCreator && id !== S.profile?.id,
+          });
         }
       }
     }
+    showMemberRows($("ri-member-list"), memberRows, people);
     const countEl = $("ri-member-count");
     if (countEl) countEl.textContent = `(${memberCount})`;
   };
   
   renderMemberList();
-  // So a removal that arrives from the creator redraws the list under the
-  // cursor instead of waiting for the modal to be closed and opened again.
-  refreshRoomInfoMembers = () => renderMemberList($("ri-member-search")?.value || "");
+  // So a removal that arrives from the creator, or someone going idle, shows
+  // under the cursor instead of waiting for the modal to be opened again.
+  // Nothing is drawn while it is closed.
+  refreshRoomInfoMembers = () => {
+    if ($("room-info-modal")?.classList.contains("open")) renderMemberList($("ri-member-search")?.value || "");
+  };
   
   const searchInput = $("ri-member-search");
   if (searchInput) {
