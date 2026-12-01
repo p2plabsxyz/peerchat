@@ -47,7 +47,7 @@ import { menuPosition } from "./lib/menu-position.js";
 import { findMentions, mentionQueryStart, mentionsPerson, orderMentionCandidates, personName } from "./lib/mentions.js";
 import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
-import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
 import { isLongMessage } from "./lib/read-more.js";
 import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
 import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
@@ -116,8 +116,15 @@ function saveDraft(roomKey, text) {
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts));
   } catch {}
 }
+function loadDrafts() {
+  try {
+    const drafts = JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || "{}");
+    return drafts && typeof drafts === "object" ? drafts : {};
+  } catch { return {}; }
+}
 function loadDraft(roomKey) {
-  try { return JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || "{}")[roomKey] || ""; } catch { return ""; }
+  const draft = loadDrafts()[roomKey];
+  return typeof draft === "string" ? draft : "";
 }
 // Only the id of the message replied to is stored. See lib/reply-drafts.js.
 function storeReplyId(roomKey, id) {
@@ -1477,8 +1484,9 @@ function renderRoomList() {
     if (!a.isPinned && b.isPinned) return 1;
     return (b.lastMessage?.timestamp || b.createdAt || 0) - (a.lastMessage?.timestamp || a.createdAt || 0);
   });
-  if (query) renderHomeSearch(list, sorted, query);
-  else for (const r of sorted) list.appendChild(makeRoomEl(r));
+  const drafts = loadDrafts();
+  if (query) renderHomeSearch(list, sorted, query, drafts);
+  else for (const r of sorted) list.appendChild(makeRoomEl(r, null, drafts));
   updateTabTitle();
 }
 
@@ -1530,12 +1538,12 @@ async function runHomeSearch() {
   renderRoomList();
 }
 
-function renderHomeSearch(list, rooms, query) {
+function renderHomeSearch(list, rooms, query, drafts) {
   const matcher = queryMatcher(query);
   const chats = rooms.filter((r) => roomMatchesQuery(r, query));
   if (chats.length) {
     list.appendChild(searchHeading("Chats"));
-    for (const r of chats) list.appendChild(makeRoomEl(r, matcher));
+    for (const r of chats) list.appendChild(makeRoomEl(r, matcher, drafts));
   }
   const answered = homeSearch.query === query;
   const hits = homeSearch.results.filter((hit) => S.rooms[hit.roomKey]);
@@ -1652,8 +1660,8 @@ function toggleMessageSearchPanel() {
 }
 
 // matcher, when the list is a search: the part of the name it found is picked
-// out.
-function makeRoomEl(r, matcher = null) {
+// out. drafts: each chat's unsent words, read once for the whole list.
+function makeRoomEl(r, matcher, drafts) {
   const el = document.createElement("div");
   el.className = "room-item" + (S.activeRoom === r.roomKey ? " active" : "");
   el.dataset.key = r.roomKey;
@@ -1662,13 +1670,16 @@ function makeRoomEl(r, matcher = null) {
   const preview = r.lastMessage
     ? `${r.lastMessage.senderName || r.lastMessage.sender}: ${previewText(r.lastMessage)}`
     : "No messages yet";
+  // Words typed and not sent show in its place, as in other chat apps, until
+  // they are sent or cleared. The open chat has them in its message box.
+  const draft = S.activeRoom === r.roomKey ? "" : draftPreview(drafts[r.roomKey]);
   const name = r.name || r.roomKey.slice(0, 8) + "...";
 
   el.innerHTML = `
     <img class="room-avatar" src="${esc(avatar(r.name, 36, r.avatar))}" />
     <div class="room-info">
       <span class="room-name">${matcher ? markMatch(name, matcher) : esc(name)}</span>
-      <span class="room-preview">${esc(preview.slice(0, 60))}</span>
+      <span class="room-preview">${draft ? `<span class="room-draft">Draft:</span> ${esc(draft)}` : esc(preview.slice(0, 60))}</span>
     </div>
     <div class="room-meta">
       <span class="room-time"${r.lastMessage ? ` data-time="${Number(r.lastMessage.timestamp) || 0}"` : ""}>${r.lastMessage ? formatTime(r.lastMessage.timestamp) : ""}</span>
@@ -3256,14 +3267,16 @@ $("message-form")?.addEventListener("submit", async (e) => {
     playSound("send");
   } catch (err) {
     console.error("Send failed:", err);
+    // Not sent, so the words come back: in the message box, or as the chat's
+    // draft in the list when another chat is open by now.
+    saveDraft(roomKey, savedMsg);
+    keepReply();
+    if (S.activeRoom === roomKey) {
+      input.value = savedMsg;
+      resizeMessageField();
+    } else renderRoomList();
     // Check for moderation block (403)
     if (err?.status === 403 && err?.moderation === true) {
-      saveDraft(roomKey, savedMsg);
-      keepReply();
-      if (S.activeRoom === roomKey) {
-        input.value = savedMsg;
-        resizeMessageField();
-      }
       let toastMsg;
       if (err.action === "warn") {
         toastMsg = "Message blocked - please rephrase.";
@@ -3274,13 +3287,7 @@ $("message-form")?.addEventListener("submit", async (e) => {
       }
       showModerationToast(toastMsg, err);
     } else {
-      // Anything else went nowhere, so the words come back and the reason shows.
-      saveDraft(roomKey, savedMsg);
-      keepReply();
-      if (S.activeRoom === roomKey) {
-        input.value = savedMsg;
-        resizeMessageField();
-      }
+      // Anything else went nowhere, so the reason shows.
       showModerationToast(err?.message ? `Not sent: ${err.message}` : "Not sent. Try again.");
     }
   }

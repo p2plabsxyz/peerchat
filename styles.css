@@ -224,6 +224,7 @@ html, body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   display: block; margin-top: 2px; text-align: left;
 }
+.room-item .room-draft { color: var(--accent); }
 /* The time on top, and under it the unread count, then the mute and pin icons.
    Both lines keep their height when empty and end at the same right edge, pin
    last, so pins line up down the list whatever the time or count beside them. */

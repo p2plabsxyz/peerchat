@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { fileKind, lastMessageOf, previewNeedsName, previewText } from "../lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, previewNeedsName, previewText } from "../lib/message-preview.js";
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const app = read("app.js");
@@ -73,5 +73,40 @@ describe("a message in one line", () => {
     assert.match(p2p, /if \(!isSystem && !isReaction && msgText\) room\.lastMessage = lastMessageOf\(msg\);/);
     // Kept from before: read again from the chat's log when it opens.
     assert.match(p2p, /room\.lastMessage = lastMessageOf\(feedEntryToMsg\(lastEntry, roomKey\)\);/);
+  });
+});
+
+// A chat with words typed and not sent looked like any other in the list, so
+// they were easy to forget. It says "Draft:" now, as other chat apps do.
+describe("a draft in the chat list", () => {
+  it("is the first line with words in it, cut like a last message", () => {
+    assert.equal(draftPreview("See you at 5"), "See you at 5");
+    assert.equal(draftPreview("\n\n   first words  \nsecond line"), "first words");
+    assert.equal(draftPreview("one\r\ntwo"), "one");
+    assert.equal(draftPreview("one\u2028two"), "one");
+    // Only spaces or nothing is no draft.
+    for (const empty of ["", "   ", "\n \t\n", null, undefined, 42, {}]) assert.equal(draftPreview(empty), "");
+    assert.equal(draftPreview("x".repeat(5000)).length, 60);
+    // Never through a character.
+    assert.equal(draftPreview("\u{1F600}".repeat(100)), "\u{1F600}".repeat(60));
+  });
+
+  it("shows in place of the last message for every chat but the open one", () => {
+    const row = app.slice(app.indexOf("function makeRoomEl("), app.indexOf("function refreshRoomHeader("));
+    assert.match(row, /const draft = S\.activeRoom === r\.roomKey \? "" : draftPreview\(drafts\[r\.roomKey\]\);/);
+    assert.match(row, /\$\{draft \? `<span class="room-draft">Draft:<\/span> \$\{esc\(draft\)\}` : esc\(preview\.slice\(0, 60\)\)\}/);
+    assert.match(read("styles.css"), /\.room-item \.room-draft \{ color: var\(--accent\); \}/);
+    // Unread counts and mentions stay as they were.
+    assert.match(row, /r\.unreadMentions > 0 \?/);
+    assert.match(row, /r\.unreadCount > 0 \?/);
+    // Read once for the whole list, searching included.
+    const list = app.slice(app.indexOf("function renderRoomList("), app.indexOf("\n}\n", app.indexOf("function renderRoomList(")));
+    assert.match(list, /const drafts = loadDrafts\(\);\s+if \(query\) renderHomeSearch\(list, sorted, query, drafts\);\s+else for \(const r of sorted\) list\.appendChild\(makeRoomEl\(r, null, drafts\)\);/);
+    assert.match(app, /for \(const r of chats\) list\.appendChild\(makeRoomEl\(r, matcher, drafts\)\);/);
+  });
+
+  it("shows for a chat left before its message failed to send", () => {
+    const send = app.slice(app.indexOf('$("message-form")?.addEventListener("submit"'), app.indexOf("\n});\n", app.indexOf('$("message-form")?.addEventListener("submit"')));
+    assert.match(send, /saveDraft\(roomKey, savedMsg\);\s*keepReply\(\);\s*if \(S\.activeRoom === roomKey\) \{\s*input\.value = savedMsg;\s*resizeMessageField\(\);\s*\} else renderRoomList\(\);/);
   });
 });

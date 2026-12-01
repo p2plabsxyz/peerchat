@@ -66,7 +66,7 @@ describe("a reply in progress", () => {
   it("goes out with the message from its own room, and comes back if it was not sent", () => {
     const send = between('$("message-form")?.addEventListener("submit"', "\n});\n");
     assert.match(send, /const reply = replyTargets\.get\(roomKey\) \|\| null;\s*if \(reply\) \{ body\.replyTo = reply; setReplyTarget\(roomKey, null\); \}/);
-    assert.equal(send.match(/saveDraft\(roomKey, savedMsg\);\s*keepReply\(\);/g)?.length, 2);
+    assert.equal(send.match(/saveDraft\(roomKey, savedMsg\);\s*keepReply\(\);/g)?.length, 1);
     assert.match(send, /if \(reply && !replyTargets\.has\(roomKey\)\) setReplyTarget\(roomKey, reply\);/);
   });
 
