@@ -585,6 +585,9 @@ function loadData() {
         return;
       }
     }
+    // Open now, so written to again: one that would not open at the start
+    // can open on a later try (chatDataLocked).
+    dataLocked = false;
     const unfolded = unfoldOldRead(raw);
     if (unfolded) {
       raw = unfolded;
@@ -3053,6 +3056,16 @@ function joinDevicesTopic(sdk = chatSdk) {
   } catch (err) {
     console.warn("[chat] Could not look for your other devices:", err?.message || err);
   }
+}
+
+// Whether PeerChat's own file is locked with safe storage that did not open
+// here. PeerChat then has no name and no rooms, and a transfer made now would
+// go without them, so a send stops instead. retry: the file is tried once
+// more first. Its rooms are joined at the next initChat, which a transfer's
+// resume runs.
+export function chatDataLocked({ retry = false } = {}) {
+  if (retry && dataLocked) loadData();
+  return dataLocked;
 }
 
 // For a transfer to another of this person's devices: the link, the label
