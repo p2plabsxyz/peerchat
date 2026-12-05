@@ -180,7 +180,7 @@ import {
   normalizeRoomDetails,
   signRoomDetails,
 } from "./lib/room-details.js";
-import { lastMessageOf, previewNeedsName } from "./lib/message-preview.js";
+import { lastMessageOf, newestLastMessage, previewNeedsName } from "./lib/message-preview.js";
 import { buildInviteUrl, parseRoomInvite } from "./lib/invite.js";
 import {
   newestHits,
@@ -2970,14 +2970,15 @@ async function setUpFeed(sdk, roomKey) {
         }
         const msgText = typeof msg.message === "string" ? msg.message : "";
         // A file shows by its name, or as a photo or video, not its address.
-        if (!isSystem && !isReaction && msgText) room.lastMessage = lastMessageOf(msg);
+        // The newest stays: see newestLastMessage.
+        if (!isSystem && !isReaction && msgText) room.lastMessage = newestLastMessage(room.lastMessage, lastMessageOf(msg));
         if (isReaction && msg.emoji) {
-          room.lastMessage = {
+          room.lastMessage = newestLastMessage(room.lastMessage, {
             sender: msg.sender,
             senderName: msg.senderName,
             message: `reacted ${msg.emoji}`,
             timestamp: msg.timestamp,
-          };
+          });
         }
 
         // A chat on screen is read as it arrives, as far as the message's own

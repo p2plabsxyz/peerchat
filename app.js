@@ -47,7 +47,7 @@ import { menuPosition } from "./lib/menu-position.js";
 import { findMentions, mentionQueryStart, mentionsPerson, orderMentionCandidates, personName } from "./lib/mentions.js";
 import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
-import { draftPreview, fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewText } from "./lib/message-preview.js";
 import { isLongMessage } from "./lib/read-more.js";
 import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
 import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
@@ -2747,10 +2747,10 @@ function connectGlobalSSE() {
         if (room && msg.sender !== S.profile?.id) {
           const reactName = S.peerProfiles[msg.sender]?.username || msg.senderName || msg.sender;
           if (msg.emoji) {
-            room.lastMessage = {
+            room.lastMessage = newestLastMessage(room.lastMessage, {
               sender: msg.sender, senderName: reactName,
               message: `reacted ${msg.emoji}`, timestamp: msg.timestamp,
-            };
+            });
           }
           if (!S.reactionNotified[rk]) S.reactionNotified[rk] = {};
           if (!S.reactionNotified[rk][msg.msgId]) S.reactionNotified[rk][msg.msgId] = new Set();
@@ -2767,10 +2767,10 @@ function connectGlobalSSE() {
           renderRoomList();
           updateTabTitle();
         } else if (room && msg.sender === S.profile?.id && msg.emoji) {
-          room.lastMessage = {
+          room.lastMessage = newestLastMessage(room.lastMessage, {
             sender: msg.sender, senderName: "You",
             message: `reacted ${msg.emoji}`, timestamp: msg.timestamp,
-          };
+          });
           renderRoomList();
         }
         return;
@@ -2788,8 +2788,9 @@ function connectGlobalSSE() {
         applyDMComposerGate(rk);
       }
       const msgText = typeof msg.message === "string" ? msg.message : "";
-      // As the backend keeps it: a file by its name, not its address.
-      if (!isSystem && msgText) room.lastMessage = lastMessageOf(msg);
+      // As the backend keeps it: a file by its name, not its address, and
+      // the newest one, so a message that comes late leaves the list as it is.
+      if (!isSystem && msgText) room.lastMessage = newestLastMessage(room.lastMessage, lastMessageOf(msg));
 
       // What you wrote on another of your devices is not news to you.
       if (!isSystem && !isOwnId(msg.sender)) {
