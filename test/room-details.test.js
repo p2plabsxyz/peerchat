@@ -31,6 +31,16 @@ const INPUT = {
   keyPair: CREATOR,
 };
 const SIG = "9b5d415a4998afb13d576e456e831bccc6e67e1a241fa6195d878adb8728bbd80e41aed86830a49797f0bf144a60575b31bdcf3a9955c9c2bb6cd09ded02870a";
+// The same room with its creator's adult link and violent or graphic picture
+// checks off.
+const CHECKS_OFF = { adultDomainFilter: false, explicitMediaFilter: true, graphicMediaFilter: false };
+const CHECKS_OFF_SIG = "f10103918abea30d71092eac1a45d06e4af0a1fb296530aaa069b397f1e7b6e0017dbae5138e289af36d3e9192dd8abe95c228238c6899ac7d8d8f95d75cf704";
+const withChecks = (checks) => ({ ...INPUT, moderation: { ...INPUT.moderation, ...checks } });
+// What a build from before the link and picture checks keeps of them.
+const asOlderBuildKeeps = (details) => {
+  const { adultDomainFilter, explicitMediaFilter, graphicMediaFilter, ...moderation } = details.moderation;
+  return { ...details, moderation };
+};
 
 describe("a room's details, signed by its creator", () => {
   it("are signed the same in both apps", () => {
@@ -59,6 +69,28 @@ describe("a room's details, signed by its creator", () => {
     fails({}, { creatorKey: Buffer.from(OTHER.publicKey).toString("hex") });
   });
 
+  it("sign the link and picture checks the creator turned off, in both apps", () => {
+    const details = signRoomDetails(withChecks(CHECKS_OFF));
+    assert.equal(details.sig, CHECKS_OFF_SIG);
+    assert.deepEqual(details.moderation, { ...INPUT.moderation, ...CHECKS_OFF });
+    assert.ok(checkRoomDetails({ topic: TOPIC, creatorKey: CREATOR_KEY, details }));
+    for (const field of Object.keys(CHECKS_OFF)) {
+      const flipped = { ...details, moderation: { ...details.moderation, [field]: !details.moderation[field] } };
+      assert.equal(checkRoomDetails({ topic: TOPIC, creatorKey: CREATOR_KEY, details: flipped }), false, field);
+    }
+  });
+
+  it("with every check on, sign what an older build signs, so it still takes them", () => {
+    const details = signRoomDetails(withChecks({ adultDomainFilter: true, explicitMediaFilter: true, graphicMediaFilter: true }));
+    assert.equal(details.sig, SIG);
+    const kept = asOlderBuildKeeps(details);
+    assert.ok(checkRoomDetails({ topic: TOPIC, creatorKey: CREATOR_KEY, details: kept }));
+    assert.deepEqual(normalizeRoomDetails(kept).moderation, details.moderation);
+    // With a check off, an older build cannot check them, so it never passes
+    // them on with the check lost.
+    assert.equal(checkRoomDetails({ topic: TOPIC, creatorKey: CREATOR_KEY, details: asOlderBuildKeeps(signRoomDetails(withChecks(CHECKS_OFF))) }), false);
+  });
+
   it("are not taken from anyone but the creator", () => {
     const forged = signRoomDetails({ ...INPUT, keyPair: OTHER });
     assert.equal(checkRoomDetails({ topic: TOPIC, creatorKey: CREATOR_KEY, details: forged }), false);
@@ -74,6 +106,9 @@ describe("a room's details, signed by its creator", () => {
       { ...details, avatar: "not a hash" },
       { ...details, moderation: { ...details.moderation, spamRateLimit: 0 } },
       { ...details, moderation: { abuseFilter: "yes", nsfwFilter: true, spamRateLimit: 10 } },
+      { ...details, moderation: { ...details.moderation, adultDomainFilter: "off" } },
+      { ...details, moderation: { ...details.moderation, explicitMediaFilter: 0 } },
+      { ...details, moderation: { ...details.moderation, graphicMediaFilter: null } },
       { ...details, sig: "00" },
     ]) {
       assert.equal(normalizeRoomDetails(broken), null);

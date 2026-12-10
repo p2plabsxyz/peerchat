@@ -2,11 +2,9 @@
 // it as plain text, to be copied out by hand.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { LINK_PATTERN } from "../lib/message-format.js";
 
-const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const linkify = app.slice(app.indexOf("function linkifyLine(text) {"), app.indexOf("function codeBlockHtml("));
-const pattern = new RegExp(linkify.match(/const re = \/(.+)\/gi;/)[1], "gi");
+const pattern = new RegExp(LINK_PATTERN.source, "gi");
 
 describe("a note's link in a message", () => {
   it("is a link like the other addresses", () => {

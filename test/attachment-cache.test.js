@@ -47,6 +47,18 @@ describe("DecryptedUrlCache", () => {
     assert.equal(loads, 1);
   });
 
+  it("gives a file sent again under another name a blob of its own type", async () => {
+    const cache = new DecryptedUrlCache(() => {});
+    const key = roomKey();
+    const loads = [];
+    const load = (type) => async () => { loads.push(type); return `blob:${type}`; };
+    // First seen as a picture, then as a text file that opens in a tab.
+    assert.equal(await cache.get("hyper://x/a.bin", key, load("image/svg+xml"), "image/svg+xml"), "blob:image/svg+xml");
+    assert.equal(await cache.get("hyper://x/a.bin", key, load("text/plain;charset=utf-8"), "text/plain;charset=utf-8"), "blob:text/plain;charset=utf-8");
+    assert.equal(await cache.get("hyper://x/a.bin", key, load("image/svg+xml"), "image/svg+xml"), "blob:image/svg+xml");
+    assert.deepEqual(loads, ["image/svg+xml", "text/plain;charset=utf-8"]);
+  });
+
   it("revokes every blob URL for a room when it is left, and nothing else", async () => {
     const revoked = [];
     const cache = new DecryptedUrlCache((u) => revoked.push(u));

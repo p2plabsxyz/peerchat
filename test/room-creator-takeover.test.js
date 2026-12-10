@@ -40,8 +40,14 @@ const HAL = pair(98);
 const INVITE = "peersky://p2p/peerchat/";
 // A version far past any clock, as a fake creator can sign.
 const HUGE = 9_000_000_000_000_000;
-const FILTERS_OFF = { abuseFilter: false, nsfwFilter: false, spamRateLimit: 50 };
-const DEFAULT_FILTERS = { abuseFilter: true, nsfwFilter: true, spamRateLimit: 10 };
+const FILTERS_OFF = {
+  abuseFilter: false, nsfwFilter: false, spamRateLimit: 50,
+  adultDomainFilter: false, explicitMediaFilter: false, graphicMediaFilter: false,
+};
+const DEFAULT_FILTERS = {
+  abuseFilter: true, nsfwFilter: true, spamRateLimit: 10,
+  adultDomainFilter: true, explicitMediaFilter: true, graphicMediaFilter: true,
+};
 
 const joinedTopics = [];
 const leftTopics = [];

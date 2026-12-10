@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { fileKind, lastMessageOf, previewNeedsName, previewText } from "../lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewNeedsName, previewText } from "../lib/message-preview.js";
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const app = read("app.js");
@@ -69,9 +69,84 @@ describe("a message in one line", () => {
 
   it("is what the chat list shows, kept that way by the backend and the page", () => {
     assert.match(app, /: \$\{previewText\(r\.lastMessage\)\}`/);
-    assert.match(app, /if \(!isSystem && msgText\) room\.lastMessage = lastMessageOf\(msg\);/);
-    assert.match(p2p, /if \(!isSystem && !isReaction && msgText\) room\.lastMessage = lastMessageOf\(msg\);/);
+    assert.match(app, /if \(!isSystem && msgText\) room\.lastMessage = newestLastMessage\(room\.lastMessage, lastMessageOf\(msg\)\);/);
+    assert.match(p2p, /if \(!isSystem && !isReaction && msgText\) room\.lastMessage = newestLastMessage\(room\.lastMessage, lastMessageOf\(msg\)\);/);
     // Kept from before: read again from the chat's log when it opens.
     assert.match(p2p, /room\.lastMessage = lastMessageOf\(feedEntryToMsg\(lastEntry, roomKey\)\);/);
+  });
+});
+
+// A chat with words typed and not sent looked like any other in the list, so
+// they were easy to forget. It says "Draft:" now, as other chat apps do.
+describe("a draft in the chat list", () => {
+  it("is the first line with words in it, cut like a last message", () => {
+    assert.equal(draftPreview("See you at 5"), "See you at 5");
+    assert.equal(draftPreview("\n\n   first words  \nsecond line"), "first words");
+    assert.equal(draftPreview("one\r\ntwo"), "one");
+    assert.equal(draftPreview("one\u2028two"), "one");
+    // Only spaces or nothing is no draft.
+    for (const empty of ["", "   ", "\n \t\n", null, undefined, 42, {}]) assert.equal(draftPreview(empty), "");
+    assert.equal(draftPreview("x".repeat(5000)).length, 60);
+    // Never through a character.
+    assert.equal(draftPreview("\u{1F600}".repeat(100)), "\u{1F600}".repeat(60));
+  });
+
+  it("shows in place of the last message for every chat but the open one", () => {
+    const row = app.slice(app.indexOf("function makeRoomEl("), app.indexOf("function refreshRoomHeader("));
+    assert.match(row, /const draft = S\.activeRoom === r\.roomKey \? "" : draftPreview\(drafts\[r\.roomKey\]\);/);
+    assert.match(row, /\$\{draft \? `<span class="room-draft">Draft:<\/span> \$\{esc\(draft\)\}` : esc\(preview\.slice\(0, 60\)\)\}/);
+    assert.match(read("styles.css"), /\.room-item \.room-draft \{ color: var\(--accent\); \}/);
+    // Unread counts and mentions stay as they were.
+    assert.match(row, /r\.unreadMentions > 0 \?/);
+    assert.match(row, /r\.unreadCount > 0 \?/);
+    // Read once for the whole list, searching included.
+    const list = app.slice(app.indexOf("function renderRoomList("), app.indexOf("\n}\n", app.indexOf("function renderRoomList(")));
+    assert.match(list, /const drafts = loadDrafts\(\);\s+if \(query\) renderHomeSearch\(list, sorted, query, drafts\);\s+else for \(const r of sorted\) list\.appendChild\(makeRoomEl\(r, null, drafts\)\);/);
+    assert.match(app, /for \(const r of chats\) list\.appendChild\(makeRoomEl\(r, matcher, drafts\)\);/);
+  });
+
+  it("shows for a chat left before its message failed to send", () => {
+    const send = app.slice(app.indexOf('$("message-form")?.addEventListener("submit"'), app.indexOf("\n});\n", app.indexOf('$("message-form")?.addEventListener("submit"')));
+    assert.match(send, /saveDraft\(roomKey, savedMsg\);\s*keepReply\(\);\s*if \(S\.activeRoom === roomKey\) \{\s*input\.value = savedMsg;\s*resizeMessageField\(\);\s*\} else renderRoomList\(\);/);
+  });
+});
+
+// The chat list shows each chat's newest message and puts the chat with the
+// newest on top. Your chat with yourself ("You") dropped down the list after
+// you wrote in it: what your phone wrote while this desktop was off came in
+// after, older, and took the line and the place.
+describe("the newest message stays on the chat list", () => {
+  const now = 1_800_000_000_000;
+  const line = (message, timestamp) => ({ sender: "aa00aa00", senderName: "Test Ada", message, timestamp });
+
+  it("keeps the newest when an older one comes late", () => {
+    const shown = line("written here just now", now - 1_000);
+    assert.equal(newestLastMessage(shown, line("written on the phone earlier", now - 60_000), now), shown);
+    assert.deepEqual(newestLastMessage(shown, line("newer", now - 500), now), line("newer", now - 500));
+    // The same moment goes to the one that came last.
+    assert.deepEqual(newestLastMessage(shown, line("same time", now - 1_000), now), line("same time", now - 1_000));
+    // A chat with nothing shown yet takes whatever comes.
+    assert.deepEqual(newestLastMessage(null, line("first", now - 60_000), now), line("first", now - 60_000));
+    assert.deepEqual(newestLastMessage(undefined, line("first", now - 60_000), now), line("first", now - 60_000));
+  });
+
+  it("takes a sender's clock ahead of ours as now", () => {
+    const ahead = newestLastMessage(null, line("my clock is fast", now + 3 * 60_000), now);
+    assert.equal(ahead.timestamp, now);
+    // So the next message, written after it, takes the line.
+    assert.equal(newestLastMessage(ahead, line("written after it", now + 1), now + 1).message, "written after it");
+    // A line kept from before, ahead of ours, gives way the same.
+    assert.equal(newestLastMessage(line("kept, ahead", now + 60_000), line("new", now), now).message, "new");
+    // A message with no time of its own is now.
+    assert.equal(newestLastMessage(null, line("no time", undefined), now).timestamp, now);
+  });
+
+  it("is how the backend and the page both keep a chat's last message", () => {
+    for (const source of [app, p2p]) {
+      assert.doesNotMatch(source, /room\.lastMessage = lastMessageOf\(msg\)/);
+      assert.doesNotMatch(source, /room\.lastMessage = \{\s*sender: msg\.sender/);
+    }
+    assert.equal(app.match(/room\.lastMessage = newestLastMessage\(room\.lastMessage, /g)?.length, 3);
+    assert.equal(p2p.match(/room\.lastMessage = newestLastMessage\(room\.lastMessage, /g)?.length, 2);
   });
 });

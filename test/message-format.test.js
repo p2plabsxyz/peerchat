@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { applyInlineFormatting, readHeading, splitCodeFences } from "../lib/message-format.js";
+import { applyInlineFormatting, findLinks, readHeading, splitCodeFences } from "../lib/message-format.js";
 
 describe("message formatting", () => {
   it("splits fenced code from prose, dropping the language name", () => {
@@ -41,9 +41,37 @@ describe("message formatting", () => {
     assert.equal(applyInlineFormatting("snake_case_name, 5 * 3 * 2, and a*b"), "snake_case_name, 5 * 3 * 2, and a*b");
   });
 
-  it("wires copying and keeps closing marks out of links", async () => {
+  it("wires copying and makes links from findLinks", async () => {
     const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
     assert.match(app, /textNode\.innerHTML = linkify\(msg\.message, msg\);\s+wireCodeCopy\(textNode\);/);
-    assert.match(app, /const url = m\[0\]\.replace\(\/\[\.,;:!\?'"\*~\]\+\$\/, ""\) \|\| m\[0\];/);
+    assert.match(app, /for \(const \{ start, end, url \} of findLinks\(text\)\)/);
+  });
+
+  it("keeps closing marks out of links", () => {
+    assert.deepEqual(findLinks("see https://example.com/a. Then **hyper://abc**, ok?").map((link) => link.url),
+      ["https://example.com/a", "hyper://abc"]);
+  });
+
+  // `hyper://` showed as a link with a backtick each side of it.
+  it("makes no link inside inline code, so the code shows as code", () => {
+    const line = "Publish it as a public `hyper://` site, or `see https://example.com` and https://example.org";
+    assert.deepEqual(findLinks(line).map((link) => link.url), ["https://example.org"]);
+    assert.equal(
+      applyInlineFormatting("Publish it as a public `hyper://` site"),
+      'Publish it as a public <code class="msg-inline-code" title="Click to copy">hyper://</code> site'
+    );
+  });
+
+  it("ends a link where inline code starts", () => {
+    const line = "https://example.com`npm i` then a@example.com";
+    assert.deepEqual(findLinks(line), [
+      { start: 0, end: 19, url: "https://example.com" },
+      { start: 32, end: 45, url: "a@example.com" }
+    ]);
+  });
+
+  it("still links where backticks do not pair", () => {
+    assert.deepEqual(findLinks("it's `odd: hyper://abc").map((link) => link.url), ["hyper://abc"]);
+    assert.deepEqual(findLinks(""), []);
   });
 });

@@ -48,6 +48,12 @@ const PAGE_PROBE_MS = 2_000;
 const PING_MS = 25_000;
 const SEEN_CAP = 10_000;
 const PERSIST_DELAY_MS = 2_000;
+// A write waits at least this many times as long as the last one took, so
+// writing takes no more than a twentieth of the time, and never longer than
+// PERSIST_MAX_DELAY_MS. A file with everyone met in a big room, and their
+// pictures, took long enough that a busy room kept the main process writing.
+const PERSIST_COST_SHARE = 20;
+const PERSIST_MAX_DELAY_MS = 10_000;
 const MAX_BLOCKED_PEERS = 500;
 // Comfortably under the 256 KB a receiver will accept, on this side and on mobile.
 const MEMBERS_LIST_MAX_BYTES = 192 * 1024;
@@ -174,7 +180,7 @@ import {
   normalizeRoomDetails,
   signRoomDetails,
 } from "./lib/room-details.js";
-import { lastMessageOf, previewNeedsName } from "./lib/message-preview.js";
+import { lastMessageOf, newestLastMessage, previewNeedsName } from "./lib/message-preview.js";
 import { buildInviteUrl, parseRoomInvite } from "./lib/invite.js";
 import {
   newestHits,
@@ -193,7 +199,13 @@ const DEFAULT_ROOM_MODERATION = {
   abuseFilter: true,
   nsfwFilter: true,
   spamRateLimit: 10,
+  adultDomainFilter: true,
+  explicitMediaFilter: true,
+  graphicMediaFilter: true,
 };
+// A group's creator can turn these off too. P2P Republic, the room everyone
+// starts in, keeps them on whatever its details say.
+const LINK_AND_PICTURE_CHECKS = ["adultDomainFilter", "explicitMediaFilter", "graphicMediaFilter"];
 
 // What a room's messages are checked against. directMessage is never stored
 // or sent: a room says nothing about it, a direct message just is one.
@@ -203,11 +215,15 @@ function roomModerationFor(roomKey) {
   return room?.moderation || null;
 }
 
-function sanitizeRoomModeration(input) {
-  if (!input || typeof input !== "object") return { ...DEFAULT_ROOM_MODERATION };
+function sanitizeRoomModeration(input, roomKey) {
   const out = { ...DEFAULT_ROOM_MODERATION };
-  if (input.abuseFilter === false) out.abuseFilter = false;
-  if (input.nsfwFilter === false) out.nsfwFilter = false;
+  if (!input || typeof input !== "object") return out;
+  for (const field of ["abuseFilter", "nsfwFilter", ...LINK_AND_PICTURE_CHECKS]) {
+    if (input[field] === false) out[field] = false;
+  }
+  if (PINNED_CREATOR_KEYS[roomKey]) {
+    for (const field of LINK_AND_PICTURE_CHECKS) out[field] = true;
+  }
   if (typeof input.spamRateLimit === "number") {
     out.spamRateLimit = Math.max(1, Math.min(50, Math.floor(input.spamRateLimit)));
   }
@@ -274,6 +290,8 @@ let activeRoom = null;
 let activePage = null;
 const pageStreams = new Map();
 let persistTimer = null;
+// How long the last write of the file took. See debouncePersist.
+let persistCostMs = 0;
 let peerCountTimer = null;
 
 let chatSdk = null;
@@ -567,6 +585,9 @@ function loadData() {
         return;
       }
     }
+    // Open now, so written to again: one that would not open at the start
+    // can open on a later try (chatDataLocked).
+    dataLocked = false;
     const unfolded = unfoldOldRead(raw);
     if (unfolded) {
       raw = unfolded;
@@ -610,12 +631,13 @@ function loadData() {
       }
     }
 
-    // Rooms created before configurable moderation carry no settings. Without a
+    // Rooms created before configurable moderation carry no settings, and ones
+    // from before the link and picture checks carry only some. Without a
     // backfill they report null, which the UI shows as "Default settings" and
     // which every filter reads as "not disabled", so the room looks unconfigured
     // and unconfigurable at the same time.
-    for (const room of Object.values(savedData.rooms)) {
-      if (!room.moderation) room.moderation = { ...DEFAULT_ROOM_MODERATION };
+    for (const [id, room] of Object.entries(savedData.rooms)) {
+      room.moderation = sanitizeRoomModeration(room.moderation, id);
       room.members = capStoredMembers(room.members);
     }
 
@@ -647,6 +669,7 @@ function clearRoomLeft(roomKey) {
 
 function persistData() {
   if (!dataPath || dataLocked) return;
+  const startedAt = Date.now();
   try {
     const seal = canSealFile();
     // Under the file's lock, or each under its own where there is none.
@@ -680,6 +703,7 @@ function persistData() {
     try {
       writeFileSync(temporary, text, { encoding: "utf8", mode: 0o600 });
       renameSync(temporary, dataPath);
+      persistCostMs = Date.now() - startedAt;
     } finally {
       try { rmSync(temporary, { force: true }); } catch {}
     }
@@ -690,10 +714,11 @@ function persistData() {
 
 function debouncePersist() {
   if (persistTimer) return;
+  const delay = Math.min(PERSIST_MAX_DELAY_MS, Math.max(PERSIST_DELAY_MS, persistCostMs * PERSIST_COST_SHARE));
   persistTimer = setTimeout(() => {
     persistTimer = null;
     persistData();
-  }, PERSIST_DELAY_MS);
+  }, delay);
 }
 
 function prunePeers() {
@@ -1185,7 +1210,7 @@ function signDetails(roomKey) {
     bio: room.bio || "",
     link: room.link || "",
     avatar: room.avatar || "",
-    moderation: sanitizeRoomModeration(room.moderation),
+    moderation: sanitizeRoomModeration(room.moderation, roomKey),
     keyPair: signingKeys,
   });
   if (details) room.details = details;
@@ -1237,7 +1262,7 @@ function takeRoomDetails(roomKey, room, raw, avatar) {
   room.name = clamp(details.name, MAX_NAME_LEN) || room.name;
   room.bio = clamp(details.bio, MAX_BIO_LEN);
   room.link = clamp(details.link, MAX_LINK_LEN) || "";
-  room.moderation = sanitizeRoomModeration(details.moderation);
+  room.moderation = sanitizeRoomModeration(details.moderation, roomKey);
   if (!details.avatar) room.avatar = null;
   else if (pictureFits) room.avatar = picture;
   return true;
@@ -2297,6 +2322,12 @@ export function setPresenceIdle(idle) {
   const next = idle === true;
   if (next === localIdle) return;
   localIdle = next;
+  // Away, the computer may sleep or PeerSky quit: what waits is written now.
+  if (next && persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    persistData();
+  }
   for (const peer of peers) {
     if (peer.rooms.length && !peer.conn.destroyed) sharePresence(peer.conn);
   }
@@ -2939,14 +2970,15 @@ async function setUpFeed(sdk, roomKey) {
         }
         const msgText = typeof msg.message === "string" ? msg.message : "";
         // A file shows by its name, or as a photo or video, not its address.
-        if (!isSystem && !isReaction && msgText) room.lastMessage = lastMessageOf(msg);
+        // The newest stays: see newestLastMessage.
+        if (!isSystem && !isReaction && msgText) room.lastMessage = newestLastMessage(room.lastMessage, lastMessageOf(msg));
         if (isReaction && msg.emoji) {
-          room.lastMessage = {
+          room.lastMessage = newestLastMessage(room.lastMessage, {
             sender: msg.sender,
             senderName: msg.senderName,
             message: `reacted ${msg.emoji}`,
             timestamp: msg.timestamp,
-          };
+          });
         }
 
         // A chat on screen is read as it arrives, as far as the message's own
@@ -3025,6 +3057,16 @@ function joinDevicesTopic(sdk = chatSdk) {
   } catch (err) {
     console.warn("[chat] Could not look for your other devices:", err?.message || err);
   }
+}
+
+// Whether PeerChat's own file is locked with safe storage that did not open
+// here. PeerChat then has no name and no rooms, and a transfer made now would
+// go without them, so a send stops instead. retry: the file is tried once
+// more first. Its rooms are joined at the next initChat, which a transfer's
+// resume runs.
+export function chatDataLocked({ retry = false } = {}) {
+  if (retry && dataLocked) loadData();
+  return dataLocked;
 }
 
 // For a transfer to another of this person's devices: the link, the label
@@ -3654,7 +3696,7 @@ export function initChat(sdk, options = {}) {
                   : announcedJoin,
               };
               debouncePersist();
-              broadcastGlobal("member-update", { peerId: joinPeerId, username: joinName, bio: clamp(msg.bio, MAX_BIO_LEN), avatar: sanitizeAvatar(msg.avatar), isOnline: true, rooms: [msg.roomKey] });
+              broadcastGlobal("member-update", { peerId: joinPeerId, username: joinName, bio: clamp(msg.bio, MAX_BIO_LEN), avatar: sanitizeAvatar(msg.avatar), isOnline: true, rooms: [msg.roomKey], joinedAt: room.members[joinPeerId].joinedAt });
               directChatBack(msg.roomKey, joinPeerId, announcedJoin);
             }
 
@@ -3981,7 +4023,7 @@ export function initChat(sdk, options = {}) {
               // Unsigned, as an older creator sends them, the room's settings
               // count only from the creator's own connection. `room.isHost` is
               // about us, not the sender.
-              const next = sanitizeRoomModeration(msg.moderation);
+              const next = sanitizeRoomModeration(msg.moderation, msg.roomKey);
               if (JSON.stringify(next) !== JSON.stringify(room.moderation)) {
                 room.moderation = next;
                 updated = true;
@@ -4826,7 +4868,7 @@ export async function handleChatRequest(req, sdk) {
           if (body.bio !== undefined) room.bio = clamp(body.bio, MAX_BIO_LEN);
           if (body.link !== undefined) room.link = clamp(body.link, MAX_LINK_LEN) || "";
           if (body.avatar !== undefined) room.avatar = sanitizeAvatar(body.avatar);
-          if (body.moderation !== undefined) room.moderation = sanitizeRoomModeration(body.moderation);
+          if (body.moderation !== undefined) room.moderation = sanitizeRoomModeration(body.moderation, roomKey);
           signDetails(roomKey);
           broadcastRoomMeta(roomKey);
         }

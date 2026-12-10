@@ -9,7 +9,7 @@ import {
   splitDirectPeer,
 } from "./lib/invite.js";
 import { createQrMatrix } from "./lib/qrcode-matrix.js";
-import { buildDirectory, collapseMembers } from "./lib/members.js";
+import { buildDirectory, collapseMembers, holdMemberOrder, memberKey } from "./lib/members.js";
 import { nameNotice } from "./lib/notice-names.js";
 
 import { chat } from "./chat-api.js";
@@ -29,7 +29,7 @@ import { shouldRerenderMessages } from "./lib/message-sync.js";
 import { joinsGroup } from "./lib/message-groups.js";
 import { createSoundGate } from "./lib/sound-gate.js";
 import { attachmentKind } from "./lib/render-rules.js";
-import { applyInlineFormatting, readHeading, splitCodeFences } from "./lib/message-format.js";
+import { applyInlineFormatting, findLinks, readHeading, splitCodeFences } from "./lib/message-format.js";
 import { DecryptedUrlCache, RoomRefs } from "./lib/attachment-cache.js";
 import {
   describeTooManyFiles,
@@ -37,16 +37,23 @@ import {
   MAX_UPLOAD_BATCH,
   MEDIA_GRAPHIC,
   isRefusedMedia,
+  mediaChecksFor,
   screenUploadBatch,
 } from "./lib/media-moderation.js";
 import { scanMediaFile, scanMediaUrl } from "./lib/media-scanner.js";
 import { describeUploadFailure } from "./lib/upload-failure.js";
 import { assessLink, describeLinkRisk, extractFirstLink, LINK_SUSPICIOUS } from "./lib/link-safety.js";
 import { menuPosition } from "./lib/menu-position.js";
-import { findMentions, mentionQueryStart, mentionsPerson, personName } from "./lib/mentions.js";
+import { findMentions, mentionQueryStart, mentionsPerson, orderMentionCandidates, personName } from "./lib/mentions.js";
 import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
-import { fileKind, lastMessageOf, previewText } from "./lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewText } from "./lib/message-preview.js";
+import { isLongMessage } from "./lib/read-more.js";
+import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
+import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
+import { mayFocusComposer } from "./lib/composer-focus.js";
+import { copyableLink } from "./lib/link-copy.js";
+import { mimeFromName, openAction } from "./lib/file-open.js";
 import {
   findMatch,
   queryMatcher,
@@ -91,7 +98,10 @@ let ctxTarget = null;
 // creator can redraw its member list. Null the rest of the time.
 let refreshRoomInfoMembers = null;
 let audioCtx;
-let replyTarget = null;
+// What each room's draft replies to, kept by room as the draft is, until it is
+// sent or cancelled. Switching rooms used to drop it and keep only the words.
+const replyTargets = new Map();
+const REPLY_STORAGE_KEY = "peerchat-reply-drafts";
 let mentionIdx = -1;
 const roomDriveUrls = new Map();
 const decryptedUrls = new DecryptedUrlCache();
@@ -106,13 +116,34 @@ function saveDraft(roomKey, text) {
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts));
   } catch {}
 }
+function loadDrafts() {
+  try {
+    const drafts = JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || "{}");
+    return drafts && typeof drafts === "object" ? drafts : {};
+  } catch { return {}; }
+}
 function loadDraft(roomKey) {
-  try { return JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || "{}")[roomKey] || ""; } catch { return ""; }
+  const draft = loadDrafts()[roomKey];
+  return typeof draft === "string" ? draft : "";
+}
+// Only the id of the message replied to is stored. See lib/reply-drafts.js.
+function storeReplyId(roomKey, id) {
+  try {
+    const drafts = setReplyDraft(readReplyDrafts(localStorage.getItem(REPLY_STORAGE_KEY)), roomKey, id);
+    if (Object.keys(drafts).length) localStorage.setItem(REPLY_STORAGE_KEY, JSON.stringify(drafts));
+    else localStorage.removeItem(REPLY_STORAGE_KEY);
+  } catch {}
+}
+function storedReplyId(roomKey) {
+  try { return readReplyDrafts(localStorage.getItem(REPLY_STORAGE_KEY))[roomKey] || ""; } catch { return ""; }
 }
 let pendingAvatar = null;
 let pendingRoomAvatar = null;
 let creatingRoom = false;
 let messageSearchQuery = "";
+// Long messages opened with Read more, so they stay open when the chat is drawn again.
+const openedLongMessages = new Set();
+let longMessageIds = 0;
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function esc(s) { return s.replace(/[&<>"']/g, (c) => ESC[c]); }
@@ -205,24 +236,14 @@ function peerIdEq(a, b) {
   return String(a || "").toLowerCase() === String(b || "").toLowerCase();
 }
 
-function formatTime(ts) {
-  const d = Math.floor((Date.now() - ts) / 1000);
-  if (d < 60) return "now";
-  if (d < 3600) return Math.floor(d / 60) + "m";
-  if (d < 86400) return Math.floor(d / 3600) + "h";
-  if (d < 604800) return Math.floor(d / 86400) + "d";
-  const dt = new Date(ts);
-  return dt.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
 function formatDate(ts) {
   if (!ts) return "";
   return new Date(ts).toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" });
 }
 
-function dateLabelFor(ts) {
+function dateLabelFor(ts, nowMs = Date.now()) {
   const d = new Date(ts);
-  const now = new Date();
+  const now = new Date(nowMs);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const msgDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const diff = (today - msgDay) / 86400000;
@@ -303,11 +324,27 @@ function openFileAttachment(wrap) {
   if (wrap.classList.contains("large-media-placeholder")) {
     expandLargeMedia(wrap);
   } else if (wrap.getAttribute("data-file-enc") === "1") {
-    resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), wrap.querySelector(".msg-file-attach-name")?.textContent)
-      .then((src) => window.open(src)).catch(() => alert("Could not decrypt this attachment."));
+    const name = wrap.querySelector(".msg-file-attach-name")?.textContent || "";
+    resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), name)
+      .then((src) => openDecrypted(src, name)).catch(() => alert("Could not decrypt this attachment."));
   } else {
     window.open(url);
   }
+}
+
+// A text file opens in a tab, as text. Anything else is saved under its own
+// name, where a blob of no known type was saved under the blob's id.
+function openDecrypted(src, name) {
+  if (openAction(name) === "tab") {
+    window.open(src);
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = src;
+  a.download = sanitizeDownloadFilename(name);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function isHyperFileUrl(url) {
@@ -530,11 +567,21 @@ function insertAtCaret(textarea, text) {
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+// Closing the emoji panel puts you back in the message box, unless you went
+// on to type somewhere else, such as the room search.
 function closeEmojiPanel() {
   const panel = $("emoji-panel");
-  if (!panel) return;
+  if (!panel?.classList.contains("open")) return;
+  const active = document.activeElement;
   panel.classList.remove("open");
   panel.setAttribute("aria-hidden", "true");
+  focusMessageInput(panel.contains(active) ? null : active);
+}
+
+// The message box, unless a window is open or another field is being typed in.
+function focusMessageInput(active = document.activeElement) {
+  const input = $("message-input");
+  if (mayFocusComposer({ active, input, modalOpen: !!document.querySelector(".modal.open") })) input.focus();
 }
 
 function loadEmojiKeywords() {
@@ -622,6 +669,19 @@ async function initEmojiPanel() {
 
   search.addEventListener("input", render);
   search.addEventListener("click", (e) => e.stopPropagation());
+  // The search sits in the message form. Enter there sent the message, or,
+  // with nothing typed, took you to the message box; it picks the first emoji
+  // found. Escape closes the panel, before anything behind it.
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      grid.querySelector(".emoji-cell")?.click();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeEmojiPanel();
+    }
+  });
   panel.appendChild(search);
   panel.appendChild(recentSection);
   panel.appendChild(allLabel);
@@ -660,19 +720,14 @@ async function toggleEmojiPanel() {
   }
 }
 
-const MIME_BY_EXT = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", ogg: "video/ogg" };
-function mimeFromName(name) {
-  const ext = (name || "").split(".").pop().toLowerCase();
-  return MIME_BY_EXT[ext] || "application/octet-stream";
-}
-
 // Fetch, decrypt, and hand back a blob URL. Cached per attachment URL.
 function resolveDecryptedUrl(url, roomKey, fileName) {
+  const type = mimeFromName(fileName);
   return decryptedUrls.get(url, roomKey, async () => {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error("HTTP " + resp.status);
-    return URL.createObjectURL(await decryptedBlob(resp, roomKey, mimeFromName(fileName)));
-  });
+    return URL.createObjectURL(await decryptedBlob(resp, roomKey, type));
+  }, type);
 }
 
 function encAttrs(roomKey) {
@@ -814,24 +869,19 @@ function proseHtml(text) {
   )).join("");
 }
 
-// hs:// is how a P2PMD note is shared. It stayed plain text here while the
-// phone made it a link; the browser opens P2PMD with the key in the join box.
+// The links in a line (lib/message-format.js findLinks): never inside inline
+// `code`, which goes on as text and is made code with the other marks.
 function linkifyLine(text) {
-  const re = /(https?|hs|hyper|ipfs|ipns|peersky|bt|bittorrent):\/\/[^\s<>"']+|magnet:\?[^\s<>"']+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
   const parts = [];
-  let last = 0, m;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push(mentionizeEscapedPlain(esc(text.slice(last, m.index))));
-    // A full stop, comma or closing mark after a link ends the sentence or
-    // the **bold** around it, not the address.
-    const url = m[0].replace(/[.,;:!?'"*~]+$/, "") || m[0];
-    re.lastIndex = m.index + url.length;
+  let last = 0;
+  for (const { start, end, url } of findLinks(text)) {
+    if (start > last) parts.push(mentionizeEscapedPlain(esc(text.slice(last, start))));
     if (url.includes('@') && !url.includes('://')) {
       parts.push(`<a href="mailto:${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`);
     } else {
       parts.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`);
     }
-    last = re.lastIndex;
+    last = end;
   }
   if (last < text.length) parts.push(mentionizeEscapedPlain(esc(text.slice(last))));
   return parts.join("");
@@ -1310,6 +1360,14 @@ function followMovedRooms(movedRooms) {
   for (const [from, to] of Object.entries(movedRooms || {})) {
     const draft = loadDraft(from);
     if (draft) { saveDraft(to, draft); saveDraft(from, ""); }
+    const reply = replyTargets.get(from);
+    const replyId = reply?.id || storedReplyId(from);
+    if (replyId) {
+      if (reply) replyTargets.set(to, reply);
+      replyTargets.delete(from);
+      storeReplyId(to, replyId);
+      storeReplyId(from, "");
+    }
     try {
       if (localStorage.getItem(ACTIVE_ROOM_KEY) === from) localStorage.setItem(ACTIVE_ROOM_KEY, to);
     } catch {}
@@ -1426,8 +1484,9 @@ function renderRoomList() {
     if (!a.isPinned && b.isPinned) return 1;
     return (b.lastMessage?.timestamp || b.createdAt || 0) - (a.lastMessage?.timestamp || a.createdAt || 0);
   });
-  if (query) renderHomeSearch(list, sorted, query);
-  else for (const r of sorted) list.appendChild(makeRoomEl(r));
+  const drafts = loadDrafts();
+  if (query) renderHomeSearch(list, sorted, query, drafts);
+  else for (const r of sorted) list.appendChild(makeRoomEl(r, null, drafts));
   updateTabTitle();
 }
 
@@ -1479,12 +1538,12 @@ async function runHomeSearch() {
   renderRoomList();
 }
 
-function renderHomeSearch(list, rooms, query) {
+function renderHomeSearch(list, rooms, query, drafts) {
   const matcher = queryMatcher(query);
   const chats = rooms.filter((r) => roomMatchesQuery(r, query));
   if (chats.length) {
     list.appendChild(searchHeading("Chats"));
-    for (const r of chats) list.appendChild(makeRoomEl(r, matcher));
+    for (const r of chats) list.appendChild(makeRoomEl(r, matcher, drafts));
   }
   const answered = homeSearch.query === query;
   const hits = homeSearch.results.filter((hit) => S.rooms[hit.roomKey]);
@@ -1529,7 +1588,7 @@ function makeSearchHitEl(hit) {
       <span class="room-name">${esc(name)}</span>
       <span class="room-preview search-snippet"><span class="search-sender">${esc(sender)}:</span> ${esc(before)}<mark>${esc(match)}</mark>${esc(after)}</span>
     </div>
-    <div class="room-meta"><span class="room-time">${esc(searchTimeLabel(hit.timestamp))}</span></div>
+    <div class="room-meta"><span class="room-time" data-time="${Number(hit.timestamp) || 0}" data-time-kind="found">${esc(searchTimeLabel(hit.timestamp))}</span></div>
   `;
   el.addEventListener("click", () => openFoundMessage(hit));
   return el;
@@ -1601,8 +1660,8 @@ function toggleMessageSearchPanel() {
 }
 
 // matcher, when the list is a search: the part of the name it found is picked
-// out.
-function makeRoomEl(r, matcher = null) {
+// out. drafts: each chat's unsent words, read once for the whole list.
+function makeRoomEl(r, matcher, drafts) {
   const el = document.createElement("div");
   el.className = "room-item" + (S.activeRoom === r.roomKey ? " active" : "");
   el.dataset.key = r.roomKey;
@@ -1611,16 +1670,19 @@ function makeRoomEl(r, matcher = null) {
   const preview = r.lastMessage
     ? `${r.lastMessage.senderName || r.lastMessage.sender}: ${previewText(r.lastMessage)}`
     : "No messages yet";
+  // Words typed and not sent show in its place, as in other chat apps, until
+  // they are sent or cleared. The open chat has them in its message box.
+  const draft = S.activeRoom === r.roomKey ? "" : draftPreview(drafts[r.roomKey]);
   const name = r.name || r.roomKey.slice(0, 8) + "...";
 
   el.innerHTML = `
     <img class="room-avatar" src="${esc(avatar(r.name, 36, r.avatar))}" />
     <div class="room-info">
       <span class="room-name">${matcher ? markMatch(name, matcher) : esc(name)}</span>
-      <span class="room-preview">${esc(preview.slice(0, 60))}</span>
+      <span class="room-preview">${draft ? `<span class="room-draft">Draft:</span> ${esc(draft)}` : esc(preview.slice(0, 60))}</span>
     </div>
     <div class="room-meta">
-      <span class="room-time">${r.lastMessage ? formatTime(r.lastMessage.timestamp) : ""}</span>
+      <span class="room-time"${r.lastMessage ? ` data-time="${Number(r.lastMessage.timestamp) || 0}"` : ""}>${r.lastMessage ? formatTime(r.lastMessage.timestamp) : ""}</span>
       <span class="room-state">
         ${r.unreadMentions > 0 ? `<span class="badge" title="${r.unreadMentions} unread mention${r.unreadMentions === 1 ? "" : "s"}">${r.unreadMentions} @</span>` : ""}
         ${r.unreadCount > 0 ? `<span class="badge${r.isMuted ? " badge-muted" : ""}" title="${r.unreadCount} unread message${r.unreadCount === 1 ? "" : "s"}">${r.unreadCount}</span>` : ""}
@@ -1658,7 +1720,11 @@ function refreshRoomHeader(key) {
   }, 1500);
 }
 
-function applyDMComposerGate(roomKey) {
+// focus: the chat was just opened, so the message box takes the focus. It also
+// does when it opens up for typing, a request accepted say, but not on every
+// refresh: the room's own asked every two seconds after it opened, and pulled
+// the focus out of the emoji search mid-word.
+function applyDMComposerGate(roomKey, { focus = false } = {}) {
   if (S.activeRoom !== roomKey) return;
   const room = S.rooms[roomKey];
   const messageInput = $("message-input");
@@ -1722,12 +1788,11 @@ function applyDMComposerGate(roomKey) {
     messageInput.placeholder = "Waiting for the other peer to accept your message request...";
     sendBtn.disabled = true;
   } else {
+    const opened = messageInput.disabled;
     messageInput.disabled = false;
     messageInput.placeholder = "Type a message…";
     sendBtn.disabled = false;
-    queueMicrotask(() => {
-      if (!document.querySelector(".modal.open")) messageInput?.focus();
-    });
+    if (focus || opened) queueMicrotask(() => focusMessageInput());
   }
   // A file is a message too, and was uploaded only to be refused.
   const attachBtn = $("attach-btn");
@@ -1758,8 +1823,8 @@ async function openRoom(roomKey) {
   if (!room) return;
 
   resetMessageSearch();
-  replyTarget = null;
-  $("reply-bar").style.display = "none";
+  // The reply that goes with this room's draft, or none.
+  showReplyBar(replyTargets.get(roomKey) || null);
 
   // Capture unread state before clearing for "New Messages" divider
   const hasUnread = (room.unreadCount || 0) > 0;
@@ -1772,7 +1837,7 @@ async function openRoom(roomKey) {
   showRoomStatus(roomKey);
   $("messages").innerHTML = "";
 
-  applyDMComposerGate(roomKey);
+  applyDMComposerGate(roomKey, { focus: true });
 
   const _draftInput = $("message-input");
   if (_draftInput) { _draftInput.value = loadDraft(roomKey); resizeMessageField(); }
@@ -1792,13 +1857,14 @@ async function openRoom(roomKey) {
     S.messages[roomKey] = extractReactions(roomKey, merged);
     if (ticket !== openRoomTicket) return;
     renderMessages(roomKey, true, lastReadTs);
+    restoreStoredReply(roomKey);
 
     const _roomNow = S.rooms[roomKey];
     if (_roomNow?.name && _roomNow.name !== roomKey.slice(0, 8) + "...") {
       $("chat-room-name").textContent = _roomNow.name;
       $("chat-room-avatar").src = avatar(_roomNow.name, 32, _roomNow.avatar);
     }
-    applyDMComposerGate(roomKey);
+    applyDMComposerGate(roomKey, { focus: true });
 
     let retries = 0;
     const syncCheck = setInterval(async () => {
@@ -1914,6 +1980,8 @@ function renderMessages(roomKey, scrollToBottom = true, lastReadTs = 0) {
       lastDateLabel = label;
       const sep = document.createElement("div");
       sep.className = "date-separator";
+      sep.dataset.time = String(Number(m.timestamp) || 0);
+      sep.dataset.timeKind = "day";
       sep.textContent = label;
       container.appendChild(sep);
     }
@@ -2125,6 +2193,35 @@ function makeMsgEl(msg) {
   textNode.innerHTML = linkify(msg.message, msg);
   wireCodeCopy(textNode);
   bubble.appendChild(textNode);
+  // A long text shows its first lines and Read more. Files and media are
+  // never cut, so nothing sent is hidden behind it.
+  if (isLongMessage(msg.message) && !textNode.querySelector("img, video, audio, iframe, .msg-file-attach, .large-media-placeholder")) {
+    const key = msg.id || "";
+    textNode.id = `msg-body-${++longMessageIds}`;
+    textNode.classList.add("msg-collapsible");
+    textNode.classList.toggle("msg-collapsed", !(key && openedLongMessages.has(key)));
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "msg-read-more";
+    more.setAttribute("aria-controls", textNode.id);
+    const sync = () => {
+      const open = !textNode.classList.contains("msg-collapsed");
+      more.textContent = open ? "Show less" : "Read more";
+      more.setAttribute("aria-expanded", String(open));
+    };
+    sync();
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = textNode.classList.toggle("msg-collapsed") === false;
+      if (key) {
+        if (open) openedLongMessages.add(key);
+        else openedLongMessages.delete(key);
+      }
+      sync();
+      if (!open) bubble.scrollIntoView({ block: "nearest" });
+    });
+    bubble.appendChild(more);
+  }
   // A picture or video on its own gets a bubble that fits it.
   if (textNode.childElementCount === 1 && textNode.firstElementChild.matches(".msg-file-img") && !textNode.textContent.trim()) {
     bubble.classList.add("msg-bubble-media");
@@ -2177,6 +2274,7 @@ function makeMsgEl(msg) {
 
   const time = document.createElement("div");
   time.className = "msg-time";
+  time.dataset.time = el.dataset.ts;
   time.textContent = formatTime(msg.timestamp);
   el.appendChild(time);
 
@@ -2205,6 +2303,13 @@ function showMsgMenu(e, msg) {
   const file = !!attachmentKind(msg.message, msg);
   menu.querySelector('[data-action="download"]').style.display = file ? "" : "none";
   menu.querySelector('[data-action="copy-msg"]').style.display = file ? "none" : "";
+  // A link right-clicked in the text or its preview card copies its address,
+  // from the href linkify made, not the words shown. See lib/link-copy.js.
+  const link = file ? null : copyableLink(e.target?.closest?.(".msg-bubble-body a[href], a.link-preview[href]")?.getAttribute("href"));
+  menu._link = link?.text || "";
+  const copyLink = menu.querySelector('[data-action="copy-link"]');
+  copyLink.style.display = link ? "" : "none";
+  copyLink.textContent = link?.email ? "Copy Email Address" : "Copy Link";
   openMenuAt(menu, e.clientX, e.clientY);
 }
 
@@ -2221,6 +2326,7 @@ $("msg-menu")?.addEventListener("click", (e) => {
   }
   if (action === "reply") setReply(msg);
   if (action === "copy-msg") copyText(msg.message);
+  if (action === "copy-link" && menu._link) copyText(menu._link);
   if (action === "download") downloadAttachment(msg);
   if (action === "select") startSelecting(msg);
   if (action === "info") showMsgInfo(e, msg);
@@ -2382,20 +2488,46 @@ function showMsgInfo(e, msg) {
   setTimeout(() => document.addEventListener("click", dismiss), 100);
 }
 
+function replyTargetFor(msg) {
+  return { id: msg.id, sender: msg.sender, sn: msg.senderName || msg.sender, text: replyDisplayText(msg) };
+}
+
 function setReply(msg) {
-  const displayName = isOwnId(msg.sender) ? "You" : (msg.senderName || msg.sender);
-  const actualName = msg.senderName || msg.sender;
-  const replyText = replyDisplayText(msg);
-  replyTarget = { id: msg.id, sender: msg.sender, sn: actualName, text: replyText };
-  $("reply-preview").innerHTML = `<span class="reply-author">${esc(displayName)}</span>${esc(replyText.slice(0, 100))}`;
-  $("reply-bar").style.display = "flex";
+  if (!S.activeRoom || !msg?.id) return;
+  setReplyTarget(S.activeRoom, replyTargetFor(msg));
   $("message-input").focus();
 }
 
-$("reply-cancel")?.addEventListener("click", () => {
-  replyTarget = null;
-  $("reply-bar").style.display = "none";
-});
+// A room's reply, set or cleared (null), and shown when the room is open.
+function setReplyTarget(roomKey, target) {
+  if (!roomKey) return;
+  if (target) replyTargets.set(roomKey, target);
+  else replyTargets.delete(roomKey);
+  storeReplyId(roomKey, target?.id || "");
+  if (roomKey === S.activeRoom) showReplyBar(target);
+}
+
+function showReplyBar(target) {
+  if (!target) {
+    $("reply-bar").style.display = "none";
+    return;
+  }
+  const displayName = isOwnId(target.sender) ? "You" : (target.sn || target.sender);
+  $("reply-preview").innerHTML = `<span class="reply-author">${esc(displayName)}</span>${esc(String(target.text || "").slice(0, 100))}`;
+  $("reply-bar").style.display = "flex";
+}
+
+// After the page was loaded again, a reply comes back from the message's id
+// once the chat is there. One no longer in the chat is let go.
+function restoreStoredReply(roomKey) {
+  if (replyTargets.has(roomKey)) return;
+  const id = storedReplyId(roomKey);
+  if (!id) return;
+  const msg = (S.messages[roomKey] || []).find((m) => m.id === id && m.type !== "system");
+  setReplyTarget(roomKey, msg ? replyTargetFor(msg) : null);
+}
+
+$("reply-cancel")?.addEventListener("click", () => setReplyTarget(S.activeRoom, null));
 
 function appendSystemMsg(roomKey, text) {
   if (!S.messages[roomKey]) S.messages[roomKey] = [];
@@ -2500,13 +2632,17 @@ function appendMessage(roomKey, msg) {
   return true;
 }
 
-function patchRoomsForPeer(peerId, username, bio, peerAvatar, restrictKeys) {
+// When they joined comes only with their join, as the backend kept it. Taking
+// the moment their profile landed instead put anyone whose join this device
+// never heard at the top of @ as the newest in the room.
+function patchRoomsForPeer(peerId, username, bio, peerAvatar, restrictKeys, joinedAt) {
   const fillMember = (room) => {
     if (!room.members) room.members = {};
+    const at = Number.isFinite(joinedAt) && joinedAt > 0 ? joinedAt : room.members[peerId]?.joinedAt;
     room.members[peerId] = {
       ...(room.members[peerId] || {}),
       username, bio, avatar: peerAvatar,
-      joinedAt: room.members[peerId]?.joinedAt || Date.now(),
+      ...(at ? { joinedAt: at } : {}),
     };
   };
   const fillDM = (room) => {
@@ -2611,10 +2747,10 @@ function connectGlobalSSE() {
         if (room && msg.sender !== S.profile?.id) {
           const reactName = S.peerProfiles[msg.sender]?.username || msg.senderName || msg.sender;
           if (msg.emoji) {
-            room.lastMessage = {
+            room.lastMessage = newestLastMessage(room.lastMessage, {
               sender: msg.sender, senderName: reactName,
               message: `reacted ${msg.emoji}`, timestamp: msg.timestamp,
-            };
+            });
           }
           if (!S.reactionNotified[rk]) S.reactionNotified[rk] = {};
           if (!S.reactionNotified[rk][msg.msgId]) S.reactionNotified[rk][msg.msgId] = new Set();
@@ -2631,10 +2767,10 @@ function connectGlobalSSE() {
           renderRoomList();
           updateTabTitle();
         } else if (room && msg.sender === S.profile?.id && msg.emoji) {
-          room.lastMessage = {
+          room.lastMessage = newestLastMessage(room.lastMessage, {
             sender: msg.sender, senderName: "You",
             message: `reacted ${msg.emoji}`, timestamp: msg.timestamp,
-          };
+          });
           renderRoomList();
         }
         return;
@@ -2652,8 +2788,9 @@ function connectGlobalSSE() {
         applyDMComposerGate(rk);
       }
       const msgText = typeof msg.message === "string" ? msg.message : "";
-      // As the backend keeps it: a file by its name, not its address.
-      if (!isSystem && msgText) room.lastMessage = lastMessageOf(msg);
+      // As the backend keeps it: a file by its name, not its address, and
+      // the newest one, so a message that comes late leaves the list as it is.
+      if (!isSystem && msgText) room.lastMessage = newestLastMessage(room.lastMessage, lastMessageOf(msg));
 
       // What you wrote on another of your devices is not news to you.
       if (!isSystem && !isOwnId(msg.sender)) {
@@ -2817,7 +2954,7 @@ function connectGlobalSSE() {
       // someone's devices together.
       S.peerProfiles[peerId] = { ...S.peerProfiles[peerId], username, bio, avatar: peerAvatar, updatedAt: Date.now() };
       if (isOnline) S.onlinePeers.add(peerId);
-      patchRoomsForPeer(peerId, username, bio, peerAvatar, peerRooms);
+      patchRoomsForPeer(peerId, username, bio, peerAvatar, peerRooms, data.joinedAt);
       refreshActiveChatForPeer(peerId, username, peerAvatar);
       updateRoomPeerCount(S.activeRoom);
       renderRoomList();
@@ -3047,8 +3184,7 @@ $("create-room-form")?.addEventListener("submit", async (e) => {
     const body = { name, bio: $("new-room-bio").value.trim(), link: $("new-room-link").value.trim() };
     if (pendingRoomAvatar) body.avatar = pendingRoomAvatar;
     body.moderation = {
-      abuseFilter: $("mod-abuse-filter")?.checked ?? true,
-      nsfwFilter: $("mod-nsfw-filter")?.checked ?? true,
+      ...readRoomChecks("mod-"),
       spamRateLimit: parseInt($("mod-spam-limit")?.value || "10", 10) || 10,
     };
     const { roomKey } = await chat.createRoom(body);
@@ -3061,8 +3197,7 @@ $("create-room-form")?.addEventListener("submit", async (e) => {
     $("new-room-bio").value = "";
     $("new-room-link").value = "";
     pendingRoomAvatar = null;
-    if ($("mod-abuse-filter")) $("mod-abuse-filter").checked = true;
-    if ($("mod-nsfw-filter")) $("mod-nsfw-filter").checked = true;
+    fillRoomChecks("mod-", {});
     if ($("mod-spam-limit")) $("mod-spam-limit").value = "10";
     saveDrafts().catch(() => {});
   } catch (err) { alert(err.message); }
@@ -3123,20 +3258,26 @@ $("message-form")?.addEventListener("submit", async (e) => {
   resizeMessageField();
   saveDraft(roomKey, "");
   const body = { message: msg };
-  if (replyTarget) { body.replyTo = replyTarget; replyTarget = null; $("reply-bar").style.display = "none"; }
+  const reply = replyTargets.get(roomKey) || null;
+  if (reply) { body.replyTo = reply; setReplyTarget(roomKey, null); }
+  // Not sent: the reply comes back with the words, unless another was picked.
+  const keepReply = () => { if (reply && !replyTargets.has(roomKey)) setReplyTarget(roomKey, reply); };
   try {
     const resp = await chat.sendMessage(roomKey, body);
     if (resp.sent) appendMessage(roomKey, resp.sent);
     playSound("send");
   } catch (err) {
     console.error("Send failed:", err);
+    // Not sent, so the words come back: in the message box, or as the chat's
+    // draft in the list when another chat is open by now.
+    saveDraft(roomKey, savedMsg);
+    keepReply();
+    if (S.activeRoom === roomKey) {
+      input.value = savedMsg;
+      resizeMessageField();
+    } else renderRoomList();
     // Check for moderation block (403)
     if (err?.status === 403 && err?.moderation === true) {
-      saveDraft(roomKey, savedMsg);
-      if (S.activeRoom === roomKey) {
-        input.value = savedMsg;
-        resizeMessageField();
-      }
       let toastMsg;
       if (err.action === "warn") {
         toastMsg = "Message blocked - please rephrase.";
@@ -3147,12 +3288,7 @@ $("message-form")?.addEventListener("submit", async (e) => {
       }
       showModerationToast(toastMsg, err);
     } else {
-      // Anything else went nowhere, so the words come back and the reason shows.
-      saveDraft(roomKey, savedMsg);
-      if (S.activeRoom === roomKey) {
-        input.value = savedMsg;
-        resizeMessageField();
-      }
+      // Anything else went nowhere, so the reason shows.
       showModerationToast(err?.message ? `Not sent: ${err.message}` : "Not sent. Try again.");
     }
   }
@@ -3192,12 +3328,16 @@ function buildMentionPopup() {
   const room = S.rooms[S.activeRoom];
   if (!room) { popup.classList.remove("open"); mentionIdx = -1; return; }
 
-  // Any word of a name, so "@Ana" finds "Test Ana"; whole names first.
+  // Any word of a name, so "@Ana" finds "Test Ana"; whole names first, then
+  // whoever is here, newest in the room first (lib/mentions.js).
   const startsName = (m) => m.username.toLowerCase().startsWith(query);
   const startsWord = (m) => m.username.toLowerCase().split(/\s+/).some((word) => word.startsWith(query));
-  const candidates = mentionPeople(room)
-    .filter((m) => startsName(m) || startsWord(m))
-    .sort((a, b) => Number(startsName(b)) - Number(startsName(a)));
+  const candidates = orderMentionCandidates(
+    mentionPeople(room)
+      .filter((m) => startsName(m) || startsWord(m))
+      .map((m) => ({ ...m, online: peerPresence(m.id) !== "offline", joinedAt: room.members?.[m.id]?.joinedAt })),
+    query
+  );
 
   if (candidates.length === 0) { popup.classList.remove("open"); mentionIdx = -1; return; }
 
@@ -3290,21 +3430,88 @@ $("message-input")?.addEventListener("blur", () => {
   setTimeout(() => { $("mention-popup")?.classList.remove("open"); mentionIdx = -1; }, 150);
 });
 
+// The checks a room's creator turns on or off: the switch in the create form
+// ("mod-" + id) and in Edit room ("edit-mod-" + id), the setting, and its name.
+const ROOM_CHECKS = [
+  ["abuse-filter", "abuseFilter", "Abuse filter"],
+  ["nsfw-filter", "nsfwFilter", "Profanity &amp; slurs"],
+  ["adult-filter", "adultDomainFilter", "Adult links"],
+  ["explicit-filter", "explicitMediaFilter", "Explicit pictures"],
+  ["graphic-filter", "graphicMediaFilter", "Violent or graphic pictures"],
+];
+
+function readRoomChecks(prefix) {
+  return Object.fromEntries(ROOM_CHECKS.map(([id, field]) => [field, $(prefix + id)?.checked ?? true]));
+}
+
+function fillRoomChecks(prefix, moderation) {
+  for (const [id, field] of ROOM_CHECKS) {
+    const input = $(prefix + id);
+    if (input) input.checked = moderation[field] !== false;
+  }
+}
+
 function renderModerationInfo(container, moderation) {
   container.innerHTML = "";
   if (!moderation) {
     container.innerHTML = '<span class="mod-setting-item">Default settings</span>';
     return;
   }
-  const items = [];
-  const abuse = moderation.abuseFilter !== false ? "on" : "off";
-  const nsfw = moderation.nsfwFilter !== false ? "on" : "off";
+  const items = ROOM_CHECKS.map(([, field, label]) =>
+    `<span class="mod-setting-item">${label}: <strong>${moderation[field] !== false ? "on" : "off"}</strong></span>`);
   const spamLimit = esc(String(moderation.spamRateLimit || 10));
-  items.push(`<span class="mod-setting-item">Abuse filter: <strong>${abuse}</strong></span>`);
-  items.push(`<span class="mod-setting-item">Profanity &amp; slurs: <strong>${nsfw}</strong></span>`);
   items.push(`<span class="mod-setting-item">Spam limit: <strong>${spamLimit}</strong> msgs/10s</span>`);
-  items.push(`<span class="mod-setting-item">Adult domains, NSFW, and violent/graphic: <strong>always blocked</strong></span>`);
   container.innerHTML = items.join("");
+}
+
+// Room info's people, changed in place. Rebuilt on every change of anyone's
+// dot, each picture was loaded again and the list blinked; now a row is made
+// once per person and only what changed in it is touched.
+function showMemberRows(list, rows, people) {
+  const shown = new Set();
+  let at = list.firstChild;
+  for (const person of people) {
+    const key = memberKey({ username: person.name, id: person.id });
+    let row = rows.get(key);
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "member-row";
+      row.style.cursor = "pointer";
+      row.append(document.createElement("img"), document.createElement("span"), document.createElement("span"));
+      rows.set(key, row);
+    }
+    const [picture, name, dot] = row.children;
+    const src = avatar(person.name, 22, person.picture);
+    if (picture.getAttribute("src") !== src) picture.src = src;
+    if (name.textContent !== person.name) name.textContent = person.name;
+    if (dot.className !== `online-dot ${person.dot}`) dot.className = `online-dot ${person.dot}`;
+    row.onclick = () => { closeAllModals(); showUserInfo(person.id, person.name); };
+    let remove = row.querySelector(".member-remove");
+    if (person.removable && !remove) {
+      remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "member-remove";
+      remove.textContent = "Remove";
+      row.append(remove);
+    } else if (!person.removable && remove) {
+      remove.remove();
+      remove = null;
+    }
+    if (remove) {
+      remove.onclick = (ev) => {
+        ev.stopPropagation();
+        removeRoomMember(person.id, person.name);
+      };
+    }
+    if (row === at) at = at.nextSibling;
+    else list.insertBefore(row, at);
+    shown.add(key);
+  }
+  for (const [key, row] of rows) {
+    if (shown.has(key)) continue;
+    row.remove();
+    rows.delete(key);
+  }
 }
 
 $("chat-header-main")?.addEventListener("click", () => {
@@ -3337,14 +3544,18 @@ $("chat-header-main")?.addEventListener("click", () => {
   $("ri-creator").textContent = room.createdByName || room.createdBy || "Unknown";
   $("ri-date").textContent = formatDate(room.createdAt);
 
+  // Sorted as it opens, then held while it is open (holdMemberOrder), and
+  // each person's row kept and changed in place.
+  let heldOrder = null;
+  const memberRows = new Map();
+  $("ri-member-list").replaceChildren();
   const renderMemberList = (searchQuery = "") => {
     // Read the room each time rather than closing over it: a removal somebody
     // else made arrives as a room-update while this modal is open, and that is
     // exactly the moment the list has to redraw.
     const room = S.rooms[S.activeRoom];
     if (!room) return;
-    const memberList = $('ri-member-list');
-    memberList.innerHTML = "";
+    const people = [];
     let memberCount = 0;
     const query = searchQuery.toLowerCase().trim();
     
@@ -3353,13 +3564,7 @@ $("chat-header-main")?.addEventListener("click", () => {
       const dmProfile = S.peerProfiles[dmId] || {};
       const dmName = dmProfile.username || room.name || dmId;
       if (!query || dmName.toLowerCase().includes(query)) {
-        const dmAv = dmProfile.avatar || room.avatar || null;
-        const row = document.createElement("div");
-        row.className = "member-row";
-        row.innerHTML = `<img src="${esc(avatar(dmName, 22, dmAv))}" /><span>${esc(dmName)}</span><span class="online-dot ${peerPresence(dmId)}"></span>`;
-        row.style.cursor = "pointer";
-        row.addEventListener("click", () => { closeAllModals(); showUserInfo(dmId, dmName); });
-        memberList.appendChild(row);
+        people.push({ id: dmId, name: dmName, picture: dmProfile.avatar || room.avatar || null, dot: peerPresence(dmId), removable: false });
       }
       memberCount = 1;
     } else {
@@ -3386,44 +3591,35 @@ $("chat-header-main")?.addEventListener("click", () => {
       }
       // Here first, then away, then gone.
       const rank = (entry) => (entry.online ? (entry.idle ? 1 : 0) : 2);
-      const memberEntries = collapseMembers(rows).sort((a, b) => rank(a) - rank(b));
-      memberCount = memberEntries.length;
+      const held = holdMemberOrder(heldOrder, collapseMembers(rows).sort((a, b) => rank(a) - rank(b)));
+      heldOrder = held.keys;
+      memberCount = held.members.length;
       
-      for (const { id, m, online: isOn, idle: isIdle, username: memberName } of memberEntries) {
+      for (const { id, m, online: isOn, idle: isIdle, username: memberName } of held.members) {
         if (!query || memberName.toLowerCase().includes(query)) {
-          const row = document.createElement("div");
-          row.className = "member-row";
-          const memberAvatar = S.peerProfiles[id]?.avatar || m.avatar || null;
-          const dot = isOn ? (isIdle ? "idle" : "online") : "offline";
-          row.innerHTML = `<img src="${esc(avatar(memberName, 22, memberAvatar))}" /><span>${esc(memberName)}</span><span class="online-dot ${dot}"></span>`;
-          row.style.cursor = "pointer";
-          row.addEventListener("click", () => { closeAllModals(); showUserInfo(id, memberName); });
-
-          // Only whoever made the room, and never themselves.
-          if (room.isCreator && id !== S.profile?.id) {
-            const remove = document.createElement("button");
-            remove.type = "button";
-            remove.className = "member-remove";
-            remove.textContent = "Remove";
-            remove.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              removeRoomMember(id, memberName);
-            });
-            row.appendChild(remove);
-          }
-
-          memberList.appendChild(row);
+          people.push({
+            id,
+            name: memberName,
+            picture: S.peerProfiles[id]?.avatar || m.avatar || null,
+            dot: isOn ? (isIdle ? "idle" : "online") : "offline",
+            // Only whoever made the room, and never themselves.
+            removable: room.isCreator && id !== S.profile?.id,
+          });
         }
       }
     }
+    showMemberRows($("ri-member-list"), memberRows, people);
     const countEl = $("ri-member-count");
     if (countEl) countEl.textContent = `(${memberCount})`;
   };
   
   renderMemberList();
-  // So a removal that arrives from the creator redraws the list under the
-  // cursor instead of waiting for the modal to be closed and opened again.
-  refreshRoomInfoMembers = () => renderMemberList($("ri-member-search")?.value || "");
+  // So a removal that arrives from the creator, or someone going idle, shows
+  // under the cursor instead of waiting for the modal to be opened again.
+  // Nothing is drawn while it is closed.
+  refreshRoomInfoMembers = () => {
+    if ($("room-info-modal")?.classList.contains("open")) renderMemberList($("ri-member-search")?.value || "");
+  };
   
   const searchInput = $("ri-member-search");
   if (searchInput) {
@@ -3507,8 +3703,9 @@ function openEditRoom(roomKey) {
   $("edit-room-bio").value = room.bio || "";
   $("edit-room-link").value = room.link || "";
   $("edit-room-avatar-preview").src = avatar(room.name || roomKey.slice(0, 8), 64, room.avatar);
-  $("edit-mod-abuse-filter").checked = moderation.abuseFilter !== false;
-  $("edit-mod-nsfw-filter").checked = moderation.nsfwFilter !== false;
+  fillRoomChecks("edit-mod-", moderation);
+  // P2P Republic keeps its link and picture checks on (p2p.js).
+  $("edit-mod-link-picture").hidden = roomKey === PRE_JOINED_ROOM_KEY;
   $("edit-mod-spam-limit").value = String(moderation.spamRateLimit || 10);
   $("room-info-modal")?.classList.remove("open");
   openModal("edit-room-modal");
@@ -3542,8 +3739,7 @@ $("edit-room-form")?.addEventListener("submit", async (e) => {
       bio: $("edit-room-bio").value.trim(),
       link: $("edit-room-link").value.trim(),
       moderation: {
-        abuseFilter: $("edit-mod-abuse-filter").checked,
-        nsfwFilter: $("edit-mod-nsfw-filter").checked,
+        ...readRoomChecks("edit-mod-"),
         spamRateLimit: parseInt($("edit-mod-spam-limit").value || "10", 10) || 10,
       },
     };
@@ -4398,15 +4594,17 @@ async function screenAndUploadFiles(selected, { roomKey = S.activeRoom, forwarde
   if (sendBtn) sendBtn.disabled = true;
   try {
     // A room shows a picture to everyone in it at once, which is what the
-    // screen is for, forwarded ones too. A direct message reaches one person,
-    // who can block the sender, so it goes the way mobile sends it: unscreened.
-    if (!S.rooms[roomKey]?.isDM) {
+    // screen is for, forwarded ones too, with the checks its creator left on.
+    // A direct message reaches one person, who can block the sender, so it
+    // goes the way mobile sends it: unscreened.
+    const checks = mediaChecksFor(S.rooms[roomKey]);
+    if (checks) {
       // Every file is checked before any of them is uploaded, so a refusal
       // never leaves half a batch in the room.
       const screened = await Promise.all(files.map(async (file) => ({
         file,
         fileName: file.name,
-        verdict: await scanMediaFile(file),
+        verdict: await scanMediaFile(file, checks),
       })));
       const decision = screenUploadBatch(screened);
       if (!decision.allowed) {
@@ -4535,6 +4733,7 @@ function chatOnScreen() {
 // a tab that was closed, is not on screen: its messages count as unread, as in
 // any other chat, instead of passing as read with nobody looking.
 function chatShownOrHidden(event) {
+  timeLabels.run();
   if (chatOnScreen()) {
     // Coming back from the background can find the stream gone; a tab switch
     // in a window that stayed open cannot.
@@ -4554,6 +4753,27 @@ function chatShownOrHidden(event) {
 }
 document.addEventListener("visibilitychange", chatShownOrHidden);
 document.addEventListener("peersky-tab-visibility", chatShownOrHidden);
+
+// Times like "now" and "5m" are put right as they change, and at once when the
+// page shows again after it was hidden or the computer slept. Only the words
+// change: nothing is drawn again, so nothing moves. See lib/time-labels.js.
+function refreshTimeLabels(now = Date.now()) {
+  let next = Infinity;
+  for (const el of document.querySelectorAll("[data-time]")) {
+    const ts = Number(el.dataset.time);
+    if (!(ts > 0)) continue;
+    const kind = el.dataset.timeKind || "ago";
+    const label = kind === "day" ? dateLabelFor(ts, now)
+      : kind === "found" ? searchTimeLabel(ts, now)
+        : formatTime(ts, now);
+    if (el.textContent !== label) el.textContent = label;
+    if (kind === "ago") next = Math.min(next, nextTimeChangeMs(ts, now));
+  }
+  return next;
+}
+const timeLabels = createTimeRefresher({ refresh: refreshTimeLabels, onScreen: chatOnScreen });
+timeLabels.run();
+window.addEventListener("focus", () => timeLabels.run());
 
 // fileName: the name a picture or video from a message was sent with, which it
 // downloads as. A profile or room picture has none and goes by hint.

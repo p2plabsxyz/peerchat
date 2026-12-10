@@ -38,8 +38,11 @@ describe("the PeerChat welcome", () => {
   });
 
   it("shows the rules right above the button, and the button agrees to them", () => {
-    assert.equal(WELCOME_RULES.length, 5);
+    assert.equal(WELCOME_RULES.length, 6);
     assert.match(WELCOME_RULES[0], /No sexual content or nudity, ever/);
+    // P2P Republic keeps every check on; any other group's are its maker's.
+    assert.match(WELCOME_RULES[4], /P2P Republic, a public room anyone can join, with every check on\./);
+    assert.match(WELCOME_RULES[5], /^Whoever makes a group chooses its checks on text, links and pictures\.$/);
     // Every report is read, but no deadline is promised: a small team cannot
     // keep one. App Review's day is an internal target, not a rule shown here.
     assert.match(WELCOME_RULES[3], /report them\. We read every report\.$/);

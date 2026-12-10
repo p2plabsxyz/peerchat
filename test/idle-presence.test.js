@@ -222,8 +222,9 @@ describe("idle on screen", async () => {
     assert.match(app, /takePresenceLists\(ids, Array\.isArray\(idle\) \? idle : \[\]\);/);
     assert.match(app, /held: presenceHold\.heldIds\(\),\s+wasIdle: S\.idlePeers,/);
     // The member list, the user card and the people search all ask the same.
-    assert.match(app, /<span class="online-dot \$\{peerPresence\(dmId\)\}">/);
-    assert.match(app, /const dot = isOn \? \(isIdle \? "idle" : "online"\) : "offline";/);
+    assert.match(app, /dot: peerPresence\(dmId\)/);
+    assert.match(app, /dot: isOn \? \(isIdle \? "idle" : "online"\) : "offline",/);
+    assert.match(app, /dot\.className = `online-dot \$\{person\.dot\}`/);
     assert.match(app, /renderUserStatus\(senderId\);/);
     assert.match(app, /idlePeers: S\.idlePeers,/);
     // The header counts people online, away or not.

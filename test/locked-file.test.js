@@ -141,6 +141,32 @@ describe("the PeerChat file, locked whole", () => {
     assert.equal(readFileSync(storagePath, "utf8"), before);
   });
 
+  // A send to another device stops while the file is locked, instead of going
+  // with no name and no rooms, and tries the file again before it gives up.
+  it("says when the file did not open, and opens it on a later try", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "peerchat-locked-"));
+    const storagePath = chatFile(dir);
+    const store = safeStorage();
+    await start(storagePath, store);
+    let held = true;
+    const heldBack = { ...store, decryptString: (bytes) => { if (held) throw new Error("held back"); return store.decryptString(bytes); } };
+    const mod = await start(storagePath, heldBack);
+    assert.equal(mod.chatDataLocked(), true);
+    assert.equal(mod.exportChatTransfer({ targetType: "mobile" }), null);
+    assert.equal(mod.chatDataLocked({ retry: true }), true);
+
+    held = false;
+    assert.equal(mod.chatDataLocked(), true);
+    assert.equal(mod.chatDataLocked({ retry: true }), false);
+    assert.equal(mod.exportChatTransfer({ targetType: "mobile" }).profile.username, "ada");
+    // Written to again now that it opened.
+    const res = await mod.handleChatRequest({ url: "hyper://chat?action=create-key", method: "POST", json: async () => ({ name: "New" }) }, fakeSdk());
+    await res.text();
+    await new Promise((r) => setTimeout(r, 50));
+    const inside = JSON.parse(store.decryptString(Buffer.from(JSON.parse(readFileSync(storagePath, "utf8")).data, "base64")));
+    assert.equal(Object.keys(inside.rooms).length, 2);
+  });
+
   it("brings back the rooms and name after beta 30 read the locked file as a list of rooms", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "peerchat-locked-"));
     const storagePath = chatFile(dir);
