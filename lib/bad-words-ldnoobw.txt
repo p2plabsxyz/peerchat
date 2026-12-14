@@ -1,0 +1,869 @@
+# More languages for PeerChat's word list, picked from "List of Dirty,
+# Naughty, Obscene, and Otherwise Bad Words" by Shutterstock,
+# https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words
+# at commit 5faf2ba42d7b1c0977169ec3611df25a3c08eb13.
+# Licensed CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+# Changed by PeerChat: terms picked per language, hyphens written as
+# spaces, and Turkish terms also written without Turkish letters.
+#
+# One term a line, and a line with spaces is a phrase. lib/word-match.js
+# says how a term is found in a message.
+
+# Arabic (ar)
+طيز
+زب
+نيك
+متناك
+متناكة
+شرموطة
+عرص
+خول
+قحبة
+عاهرة
+لوطي
+مفلقسة
+بظر
+
+# Chinese (zh)
+乳交
+口交
+肛交
+仆街
+他奶奶的
+他奶娘的
+他妈的
+他妈地
+他马的
+她妈的
+她妈地
+她马的
+它妈的
+它妈地
+妳她妈的
+妳妈的
+妳娘的
+妳老母的
+妳马的
+你他马的
+你她马的
+你它妈的
+你它马的
+你马的
+你妈的
+你奶奶的
+你娘卡好
+你娘咧
+你个傻比
+傻比
+傻逼
+塞你娘
+塞你老母
+大鸡巴
+小鸡巴
+鸡巴
+雞巴
+鸡叭
+鸡芭
+鸡奸
+妈个比
+妈个老比
+妈逼
+娘个比
+婊子
+婊子养的
+射精
+小骚比
+小骚货
+屁眼
+干你妈
+干你娘
+干你老母
+干你良
+干妳妈
+干妳娘
+干妳老母
+干妳马
+干您娘
+干机掰
+干死你
+强奸
+强奸你
+轮奸
+懆您妈
+懆您娘
+我操你祖宗十八代
+操你妈
+操你娘
+操你奶奶
+操你全家
+操你祖宗
+操你老妈
+操你老母
+操妳全家
+操妳妈
+操妳娘
+操妳祖宗
+操逼
+操机掰
+日他娘
+日你妈
+日你老娘
+日你老母
+淫妇
+淫水
+烂货
+烂逼
+狗狼养的
+王八蛋
+老骚比
+老骚货
+肉棒
+肉棍子
+荡妇
+贱人
+贱货
+贼你妈
+赛你老母
+赛妳阿母
+赣您娘
+逼样
+阳具
+阴茎
+阴道
+阴户
+阴核
+阴唇
+陰莖
+驶你娘
+驶你母
+驶你老母
+骚比
+骚货
+骚逼
+龟儿子
+冚家鏟
+咸家鏟
+冚家拎
+咸家伶
+你老味
+
+# Dutch (nl)
+beffen
+flamoes
+flikker
+gratenkut
+hoer
+rothoer
+stoephoer
+portiekslet
+klootzak
+kontneuken
+kut
+kuttelikkertje
+lul
+neuken
+neukstier
+reetridder
+schijt
+snol
+temeier
+teringlijer
+trottoirteef
+slik mijn zaad
+
+# Filipino (fil)
+putang ina
+tang ina
+tangina
+burat
+nognog
+kantot
+anak ka ng puta
+jakol
+puta ka
+
+# French (fr)
+branlage
+branler
+branlette
+branleur
+branleuse
+brackmard
+chier
+clito
+clitoris
+connard
+connasse
+conne
+couilles
+cramouille
+enculé
+enculée
+enculeur
+enculeurs
+enfoiré
+enfoirée
+fille de pute
+fils de pute
+foutre
+gouine
+grogniasse
+la putain de ta mère
+merde
+merdeuse
+merdeux
+nègre
+nique ta mère
+nique ta race
+pédé
+pouffiasse
+putain
+sac à foutre
+sac à merde
+salaud
+salope
+teuch
+tringler
+troncher
+trou du cul
+
+# French in Canada (fr-CA)
+noune
+tabarnak
+crisse
+criss
+
+# German (de)
+arsch
+arschficker
+arschlecker
+arschloch
+bumsen
+ficken
+flittchen
+fotze
+hure
+hurensohn
+kampflesbe
+kanake
+milf
+morgenlatte
+möse
+muschi
+neger
+nigger
+nutte
+onanieren
+orgasmus
+penis
+pimpern
+pissen
+pisser
+porno
+schlampe
+scheiße
+scheisser
+schwanzlutscher
+schwuchtel
+titten
+wichsen
+wichser
+
+# Hindi, in Latin letters (hi)
+balatkar
+balatkari
+behen chod
+beti chod
+bhadva
+bhadve
+bhandve
+bhangi
+bhootni ke
+bhosad
+bhosadi ke
+chinaal
+chinki
+chod
+chodu
+chodu bhagat
+choot
+choot ke baal
+chootia
+chootiya
+chudaap
+chudai khanaa
+chudam chudai
+chut ka chuha
+chut ka churan
+chut ka mail
+chut ke baal
+chut ke dhakkan
+chut maarli
+chutia
+chutiya
+gaand
+gaandfat
+gaandmasti
+gaandufad
+gandfattu
+gandu
+gashti
+gasti
+ghasti
+harami
+haramzade
+jhant
+jhant chaatu
+jhant ka keeda
+jhant ke baal
+jhant ke pissu
+jhantu
+kanjar
+kutte ki aulad
+kutte ki jat
+kuttiya
+loda
+lodu
+lund
+lund choos
+lund ka bakkal
+lund khajoor
+lundtopi
+lundure
+maa ki chut
+madar chod
+madarchod
+madhavchod
+raand
+randi
+saali randi
+suar ke lund
+suar ki aulad
+teri maa ka bhosada
+teri maa ka boba chusu
+teri maa ki behenchod
+teri maa ki chut
+tu chuda
+
+# Italian (it)
+arrusa
+arruso
+bagascia
+bagassa
+baldracca
+battona
+belino
+bocchinara
+bucaiolo
+budiùlo
+busone
+cazzo
+cazzone
+chiavare
+chiavata
+ciucciami il cazzo
+coglione
+coglioni
+cornuto
+culattone
+culo
+figlio di puttana
+fottere
+fottersi
+fregna
+frocio
+froscio
+leccaculo
+merda
+merdata
+merdoso
+mignotta
+minchia
+minchione
+nerchia
+patonza
+pompino
+porca puttana
+potta
+puppami
+puttana
+recchione
+sborra
+sborrata
+sborrone
+socmel
+sorca
+spompinare
+sticchio
+stronza
+stronzo
+succhiami
+terrone
+testa di cazzo
+trombare
+vaffanculo
+zoccola
+
+# Japanese (ja)
+オマンコ
+まんこ
+やりまん
+マザー・ファッカー
+ビッチ
+ニガー
+フェラチオ
+イラマチオ
+クンニリングス
+アナリングス
+オナニー
+マスターベーション
+手コキ
+ペニス
+ディルド
+バイブレーター
+ポルノ
+近親相姦
+獣姦
+輪姦
+強姦犯
+デートレイプ
+巨根
+アナル
+アスホール
+
+# Korean (ko)
+강간
+개새끼
+개자식
+개좆
+계집년
+니기미
+딸딸이
+때씹
+뙤놈
+미친새끼
+병신
+빠구리
+사까시
+쌍놈
+씨발
+씨발놈
+씨팔
+씹물
+씹빨
+씹새끼
+씹알
+씹창
+씹팔
+야동
+야애니
+엄창
+염병
+옘병
+잡년
+종간나
+좆만
+죽일년
+쥐좆
+짱깨
+쪽바리
+창녀
+포르노
+화냥년
+후레아들
+후장
+
+# Persian (fa)
+آب کیر
+پورن
+پورنو
+جق
+جقی
+جلق
+جنده
+چوچول
+ساک زدن
+فیلم سوپر
+کس دادن
+کس کردن
+کسکش
+کون دادن
+کون کردن
+کونکش
+کیر
+کیری
+لاشی
+
+# Polish (pl)
+chuj
+chujnia
+ciota
+cipa
+do kurwy nędzy
+dziwka
+fiut
+gówno
+gówno prawda
+huj
+huj ci w dupę
+ja pierdolę
+jebać
+jebany
+kurwa
+kurwy
+kutafon
+kutas
+lizać pałę
+obciągać chuja
+obciągać fiuta
+obciągać loda
+pierdolec
+pierdolić
+pierdolnąć
+pierdolnięty
+pizda
+pojeb
+pojebany
+popierdolony
+robic loda
+robić loda
+ruchać
+skurwysyn
+wkurwiać
+zajebisty
+
+# Portuguese (pt)
+bastardo
+boceta
+cabrao
+caralho
+chochota
+xochota
+colhoes
+cona
+dar o rabo
+esporra
+filho da puta
+foda
+foda se
+foder
+merda
+paneleiro
+pênis
+puta
+puta que pariu
+puta que te pariu
+queca
+vadia
+vai te foder
+vai tomar no cu
+
+# Russian (ru)
+chernozhopyi
+dolboy'eb
+ebalnik
+ebalo
+mudack
+opizdenet
+osto'eblo
+ostokhuitel'no
+ot'ebis
+otmudohat
+otpizdit
+otsosi
+pedik
+pidar gnoinyj
+pizda
+pizdato
+pizdatyi
+piz'det
+pizdetc
+pizdoi nakryt'sja
+pizd'uk
+piz`dyulina
+poeben
+po khuy
+poluchit pizdy
+proebat
+promudobl'adsksya pizdopro'ebina
+propezdoloch
+raspeezdeyi
+raspizdatyi
+raz'yebuy
+raz'yoba
+s'ebat'sya
+shalava
+sukin syn
+trakhat'sya
+trimandoblydskiy pizdoproyob
+ubl'yudok
+u'ebitsche
+v pizdu
+vzdrochennyi
+yeb vas
+za'ebat
+zaebis
+zalupa
+zalupat
+zasranetc
+zlo'ebuchy
+блядки
+блядовать
+блядство
+блядь
+во пизду
+выёбываться
+гандон
+говно
+говнюк
+дать пизды
+дерьмо
+дрочить
+ёбарь
+ебать
+ебло
+ебнуть
+ёб твою мать
+жопа
+жополиз
+измудохать
+малофья
+манда
+мандавошка
+мудило
+мудозвон
+наебать
+наебениться
+наебнуться
+на хуй
+на хую вертеть
+на хуя
+нахуячиться
+невебенный
+не ебет
+ни за хуй собачу
+ни хуя
+один ебётся
+опесдол
+охуеть
+охуительно
+сиськи
+спиздить
+срать
+ссать
+хер с ней
+хер с ним
+хохол
+хуёво
+хуёвый
+хуем груши околачивать
+хуеплет
+хуило
+хуиней страдать
+хуиня
+хуй
+хуйнуть
+хуй пинать
+
+# Spanish (es)
+bastardo
+bollera
+cabrón
+chupapollas
+concha de tu madre
+coño
+culo
+follador
+follar
+gilipichis
+gilipollas
+jilipollas
+hacer una paja
+hija de puta
+hijaputa
+hijo de puta
+hijoputa
+kapullo
+lameculos
+mamada
+maricón
+mariconazo
+mierda
+pendejo
+puta
+ramera
+soplapollas
+verga
+vete a la mierda
+
+# Thai (th)
+กระเด้า
+กระหรี่
+ควย
+จิ๋ม
+รูตูด
+ไอ้ควาย
+เย็ด
+เหี้ย
+
+# Turkish (tr)
+amcığa
+amcığı
+amcığın
+amcık
+amcıklar
+amcıklara
+amcıklarda
+amcıklardan
+amcıkları
+amcıkların
+amcıkta
+amcıktan
+göt
+göte
+götler
+götlerde
+götlerden
+götlere
+götleri
+götlerin
+götte
+götten
+götü
+götün
+götveren
+götverende
+götverenden
+götverene
+götvereni
+götverenin
+götverenler
+götverenlerde
+götverenlerden
+götverenlere
+götverenleri
+götverenlerin
+kaltağa
+kaltağı
+kaltağın
+kaltak
+kaltaklar
+kaltaklara
+kaltaklarda
+kaltaklardan
+kaltakları
+kaltakların
+kaltakta
+kaltaktan
+orospu
+orospuda
+orospudan
+orospular
+orospulara
+orospularda
+orospulardan
+orospuları
+orospuların
+orospunun
+orospuya
+orospuyu
+otuz birci
+otuz bircide
+otuz birciden
+otuz birciler
+otuz bircilerde
+otuz bircilerden
+otuz bircilere
+otuz bircileri
+otuz bircilerin
+otuz bircinin
+otuz birciye
+otuz birciyi
+saksocu
+saksocuda
+saksocudan
+saksocular
+saksoculara
+saksocularda
+saksoculardan
+saksocuları
+saksocuların
+saksocunun
+saksocuya
+saksocuyu
+siker sikmez
+siki
+sikilir sikilmez
+sikin
+sikler
+siklerde
+siklerden
+siklere
+sikleri
+siklerin
+sikmek
+sikmemek
+siktir
+siktirir siktirmez
+taşağa
+taşağı
+taşağın
+taşak
+taşaklar
+taşaklara
+taşaklarda
+taşaklardan
+taşakları
+taşakların
+taşakta
+taşaktan
+yarağa
+yarağı
+yarağın
+yarak
+yaraklar
+yaraklara
+yaraklarda
+yaraklardan
+yarakları
+yarakların
+yarakta
+yaraktan
+amciga
+amcigi
+amcigin
+amcik
+amciklar
+amciklara
+amciklarda
+amciklardan
+amciklari
+amciklarin
+amcikta
+amciktan
+kaltaga
+kaltagi
+kaltagin
+kaltaklari
+kaltaklarin
+orospulari
+orospularin
+saksoculari
+saksocularin
+tasaga
+tasagi
+tasagin
+tasak
+tasaklar
+tasaklara
+tasaklarda
+tasaklardan
+tasaklari
+tasaklarin
+tasakta
+tasaktan
+yaraga
+yaragi
+yaragin
+yaraklari
+yaraklarin

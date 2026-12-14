@@ -180,7 +180,7 @@ All moderation runs **locally on each peer**, with no central authority. Even if
 | Setting | Default | Description |
 |---------|---------|-------------|
 | Abuse filter | On | Blocks threats and targeted harassment (`kys`, "kill yourself", rape threats, `stfu`) |
-| Profanity & slurs | On | Blocks the ~850-term word list in `lib/bad-words.txt`: slurs, profanity, and explicit sexual terms |
+| Profanity & slurs | On | Blocks the word lists in `lib/`: slurs, profanity, and explicit sexual terms in English and 30 more languages |
 | Spam rate limit | 10 msgs / 10s | Configurable 5, 10, or 15 messages per 10-second window |
 | Adult links | On | Blocks links to ~76K known adult domains |
 | Explicit pictures | On | Checked on the sender's device before a picture or video is sent |
@@ -193,10 +193,12 @@ Whatever a group's settings say, a picture or video that looks explicit, violent
 | Filter | What it catches | Source |
 |--------|----------------|--------|
 | Threat patterns | Threats and targeted harassment | `THREAT_PATTERNS` regex list in `moderation.js`, gated by the abuse filter |
-| Word list | Slurs, profanity, explicit sexual terms | `lib/bad-words.txt`, loaded via `initModeration()`, gated by the profanity & slurs filter |
+| Word lists | Slurs, profanity, explicit sexual terms in English and 30 more languages, however they are typed: upper case, full-width or look-alike letters, hidden characters | `lib/bad-words.txt` (English), `lib/bad-words-ldnoobw.txt` and `lib/bad-words-toxicity-200.txt` (more languages), found by `lib/word-match.js`, loaded via `initModeration()`, gated by the profanity & slurs filter |
 | Adult domain blocklist | ~76K known adult domains extracted from URLs in messages | `lib/adult-domains.hosts`, loaded asynchronously at startup via `initModeration()`, gated by the adult links setting |
 
-**Direct messages** skip the content filters: threats, the word list and the adult domain list. A direct message is between two people, and either can block the other, so what they send each other is up to them. The spam limit below still applies, and a picture or video that looks explicit, violent or graphic still arrives hidden behind a warning that the reader can open. The flag that turns the filters off is worked out from the room on each device, never stored with the room or sent to peers, so no room setting can switch a group's filters off this way.
+A line with spaces in a list is found as its words in order, and Chinese, Japanese, Korean and Thai terms are found inside the text, since those languages run words together. The lists for more languages are picked from [LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words) (CC BY 4.0) and Meta AI's [Toxicity-200](https://github.com/facebookresearch/flores/tree/main/toxicity) (CC BY-SA 4.0, which `lib/bad-words-toxicity-200.txt` is shared under too); each file's notes say where it comes from. PeerSky Mobile builds its copy from these files, so both apps block the same words.
+
+**Direct messages** skip the content filters: threats, the word lists and the adult domain list. A direct message is between two people, and either can block the other, so what they send each other is up to them. The spam limit below still applies, and a picture or video that looks explicit, violent or graphic still arrives hidden behind a warning that the reader can open. The flag that turns the filters off is worked out from the room on each device, never stored with the room or sent to peers, so no room setting can switch a group's filters off this way.
 
 **Spam detection** (remote peers only; local user is exempt):
 
