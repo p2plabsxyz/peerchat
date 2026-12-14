@@ -1743,7 +1743,7 @@ function applyDMComposerGate(roomKey, { focus = false } = {}) {
   const offlineNote = $("dm-offline-note");
   if (offlineNote) {
     const peerOffline = !!(room.isDM && room.dmWith && !blockedByPeer && !blockedByMe && !leftByPeer && !declined &&
-      !S.onlinePeers.has(room.dmWith));
+      dmPresence(room) === "offline");
     offlineNote.style.display = peerOffline ? "" : "none";
     if (peerOffline) {
       const peerName = S.peerProfiles[room.dmWith]?.username || room.name || room.dmWith;
@@ -2064,7 +2064,7 @@ function schedulePresencePrune() {
 function roomOnlineCount(roomKey) {
   const room = S.rooms[roomKey];
   if (!room) return 0;
-  if (room.isDM) return (room.dmWith && S.onlinePeers.has(room.dmWith)) ? 1 : 0;
+  if (room.isDM) return (room.dmWith && dmPresence(room) !== "offline") ? 1 : 0;
   return Object.keys(room.members || {}).filter(id => (id === S.profile?.id) || S.onlinePeers.has(id)).length;
 }
 
@@ -2080,7 +2080,7 @@ function showRoomStatus(roomKey) {
   const el = $("chat-room-peers");
   if (!el) return;
   if (room?.isDM && room.dmWith) {
-    const presence = peerPresence(room.dmWith);
+    const presence = dmPresence(room);
     el.textContent = PRESENCE_LABELS[presence];
     el.dataset.presence = presence;
     return;
@@ -3798,6 +3798,20 @@ function peerPresence(id) {
   return S.idlePeers.has(id) ? "idle" : "online";
 }
 
+// The other person in a direct chat, on whichever of their devices is here:
+// the one the chat is with, or another that proved it is them.
+function dmPresence(room) {
+  let presence = peerPresence(room.dmWith);
+  if (presence !== "online" && room.dmPerson) {
+    for (const id of S.onlinePeers) {
+      if (S.peerProfiles[id]?.person !== room.dmPerson || isOwnId(id)) continue;
+      presence = peerPresence(id);
+      if (presence === "online") break;
+    }
+  }
+  return presence;
+}
+
 const PRESENCE_LABELS = { online: "Online", idle: "Idle", offline: "Offline" };
 
 function renderUserStatus(peerId) {
@@ -3969,6 +3983,16 @@ function chatWithPersonOf(peerId, peerName) {
   return chatWithPerson(chats, peerId, peerName)?.room || null;
 }
 
+// Your chat with the person this device proved it is, on any of their
+// devices. The device is asked into it (join-dm) rather than sent a request.
+function chatWithProvedPerson(peerId, peerKey = "") {
+  const profile = S.peerProfiles[peerId];
+  const person = profile?.person;
+  if (!person || isOwnId(peerId) || (peerKey && profile.fullKey !== peerKey)) return null;
+  return Object.values(S.rooms).find((room) => room.isDM && room.dmPerson === person &&
+    !room.pendingAcceptance && !room.rejected && !room.blockedByPeer && !room.leftByPeer) || null;
+}
+
 // peerKey is the whole key a link names. The request then goes to that key
 // alone; a member picked from a list has only the peer id to go by.
 async function openDM(peerId, peerUsername, peerKey = "") {
@@ -3977,11 +4001,17 @@ async function openDM(peerId, peerUsername, peerKey = "") {
   try {
     // A link names one device. Picked from a list, it may be another device of
     // someone you already talk to.
-    const existing = directRoomWith(peerId, peerKey) ||
+    const direct = directRoomWith(peerId, peerKey);
+    const proved = direct ? null : chatWithProvedPerson(peerId, peerKey);
+    const existing = direct || proved ||
       (peerKey ? null : isOwnId(peerId) ? chatWithYourself(peerId) : chatWithPersonOf(peerId, peerUsername));
     closeAllModals();
     if (existing && !existing.blockedByPeer && !existing.rejected) {
       await openRoom(existing.roomKey);
+      if (proved) {
+        chat.joinDM({ toId: peerId, toKey: peerKey, toUsername: peerUsername })
+          .catch((err) => console.error("[chat] DM error:", err));
+      }
       return;
     }
     // A room they blocked or declined goes back through join-dm, which clears
@@ -4066,13 +4096,16 @@ async function acceptDM(roomKey) {
   if (acceptingDMs.has(roomKey)) return;
   acceptingDMs.add(roomKey);
   renderRequestsList();
+  // The chat it shows in, which may be one already open with the same person.
+  let shown = roomKey;
   try {
     const result = await chat.acceptDM({ roomKey });
     if (result.roomKey) {
-      delete S.pendingDMs?.[result.roomKey];
+      shown = result.roomKey;
+      delete S.pendingDMs?.[roomKey];
       await loadRooms();
       renderRoomList();
-      if (!Object.keys(S.pendingDMs || {}).length && S.rooms[result.roomKey]) await openRoom(result.roomKey);
+      if (!Object.keys(S.pendingDMs || {}).length && S.rooms[shown]) await openRoom(shown);
     }
   } catch (err) {
     alert("Error: " + err.message);
@@ -4081,7 +4114,7 @@ async function acceptDM(roomKey) {
   }
   renderRequestsButton();
   renderRequestsList();
-  if (!Object.keys(S.pendingDMs || {}).length && S.rooms[roomKey]) $("requests-modal")?.classList.remove("open");
+  if (!Object.keys(S.pendingDMs || {}).length && S.rooms[shown]) $("requests-modal")?.classList.remove("open");
 }
 
 async function rejectDM(roomKey) {

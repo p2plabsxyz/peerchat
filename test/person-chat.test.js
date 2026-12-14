@@ -29,7 +29,8 @@ describe("messaging someone's other device", () => {
   it("is where the page looks, for a device picked from a list", () => {
     const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
     const open = app.slice(app.indexOf("async function openDM("), app.indexOf("async function removeRoomMember("));
-    assert.match(open, /directRoomWith\(peerId, peerKey\) \|\|\s+\(peerKey \? null : isOwnId\(peerId\) \? chatWithYourself\(peerId\) : chatWithPersonOf\(peerId, peerUsername\)\)/);
+    assert.match(open, /const direct = directRoomWith\(peerId, peerKey\);/);
+    assert.match(open, /direct \|\| proved \|\|\s+\(peerKey \? null : isOwnId\(peerId\) \? chatWithYourself\(peerId\) : chatWithPersonOf\(peerId, peerUsername\)\)/);
     // One chat with yourself, whichever of your devices you press Message on,
     // as long as that device is in it.
     const yours = app.slice(app.indexOf("function chatWithYourself("), app.indexOf("function chatWithPersonOf("));
