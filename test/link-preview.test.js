@@ -41,6 +41,21 @@ function htmlResponse(body, { status = 200, contentType = "text/html" } = {}) {
   };
 }
 
+// A page that comes in pieces, each one made when it is asked for.
+function streamedResponse(pull, { contentType = "text/html" } = {}) {
+  return {
+    ok: true,
+    status: 200,
+    url: "https://example.com/",
+    headers: {
+      get(name) {
+        return name.toLowerCase() === "content-type" ? contentType : null;
+      },
+    },
+    body: new ReadableStream({ pull }, { highWaterMark: 0 }),
+  };
+}
+
 describe("extractFirstHttpUrl", () => {
   it("returns the first http(s) URL in a message", () => {
     assert.equal(
@@ -260,6 +275,123 @@ describe("resolveLinkPreview", () => {
       lookupFn: async () => ["93.184.216.34"],
     });
     assert.equal(preview.host, "example.com");
+  });
+
+  it("finds the title after a big inline script in the head", async () => {
+    // A big video site's page has about 900 KB of script before its title.
+    const page = `<!doctype html><html><head><script>var data = "${"x".repeat(900 * 1024)}";</script>` +
+      '<title>Video - Site</title><meta property="og:title" content="Video">' +
+      `<meta name="description" content="What it shows"></head><body>${"y".repeat(300 * 1024)}</body></html>`;
+    const bytes = new TextEncoder().encode(page);
+    let served = 0;
+    const preview = await resolveLinkPreview("https://example.com/watch", {
+      // In pieces, as a network gives it.
+      fetchFn: stubFetch(() => streamedResponse((controller) => {
+        if (served >= bytes.byteLength) return controller.close();
+        controller.enqueue(bytes.subarray(served, served + 16 * 1024));
+        served += 16 * 1024;
+      })),
+    });
+    assert.equal(preview.title, "Video");
+    assert.equal(preview.description, "What it shows");
+  });
+
+  it("stops reading where the head ends", async () => {
+    let pieces = 0;
+    const preview = await resolveLinkPreview("https://example.com/", {
+      fetchFn: stubFetch(() => streamedResponse((controller) => {
+        pieces++;
+        controller.enqueue(new TextEncoder().encode(pieces === 1
+          ? "<html><head><title>Short</title></head><body>"
+          : "x".repeat(64 * 1024)));
+      })),
+    });
+    assert.equal(preview.title, "Short");
+    assert.equal(pieces, 1, "read on past the head");
+  });
+
+  it("reads no more than maxBytes of a head that never ends", async () => {
+    let served = 0;
+    const preview = await resolveLinkPreview("https://example.com/", {
+      maxBytes: 100 * 1024,
+      fetchFn: stubFetch(() => streamedResponse((controller) => {
+        const piece = new TextEncoder().encode(served === 0
+          ? "<html><head><title>Endless</title><script>"
+          : "x".repeat(16 * 1024));
+        served += piece.byteLength;
+        controller.enqueue(piece);
+      })),
+    });
+    assert.equal(preview.title, "Endless");
+    assert.ok(served <= 116 * 1024, `read ${served} bytes`);
+  });
+
+  it("leaves out tags inside scripts, styles and comments", async () => {
+    const page = "<html><head><script>var a = '<meta property=\"og:title\" content=\"Wrong\">', " +
+      "b = \"</head><title>Wrong</title>\";</script><style>/* <title>Wrong</title> */</style>" +
+      "<!-- <meta name=\"description\" content=\"Wrong\"> --><title>Right</title>" +
+      "<meta name=\"description\" content=\"Also right\"></head><body></body></html>";
+    const preview = await resolveLinkPreview("https://example.com/", {
+      fetchFn: stubFetch(() => htmlResponse(page)),
+    });
+    assert.equal(preview.title, "Right");
+    assert.equal(preview.description, "Also right");
+  });
+
+  it("reads attributes however they are quoted", async () => {
+    const page = "<html><head><meta property=og:title content=\"Don't stop\">" +
+      "<meta name='description' content='Say \"hi\" > now'></head></html>";
+    const preview = await resolveLinkPreview("https://example.com/", {
+      fetchFn: stubFetch(() => htmlResponse(page)),
+    });
+    assert.equal(preview.title, "Don't stop");
+    assert.equal(preview.description, 'Say "hi" > now');
+  });
+
+  it("reads the page in the charset its Content-Type names", async () => {
+    const latin1 = (text) => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+    const preview = await resolveLinkPreview("https://example.com/", {
+      fetchFn: stubFetch(() => streamedResponse((controller) => {
+        controller.enqueue(latin1("<html><head><title>Caf\u00e9 cr\u00e8me</title></head></html>"));
+        controller.close();
+      }, { contentType: "text/html; charset=windows-1252" })),
+    });
+    assert.equal(preview.title, "Caf\u00e9 cr\u00e8me");
+  });
+
+  it("reads a head of any shape in one pass", async () => {
+    // A page can send 2 MB of tags that never end, quotes never closed,
+    // titles never closed or a title full of "<". Matched again from each
+    // "<meta" or "<title", 256 KB of one took seconds; read a tag at a time,
+    // each costs what its size does.
+    const shapes = [
+      (size) => "<meta a".repeat(size / 8),
+      (size) => '<meta "'.repeat(size / 8),
+      (size) => "<title>".repeat(size / 8),
+      (size) => `<title>${"<".repeat(size)}</title>`,
+    ];
+    const timed = async (page) => {
+      const started = performance.now();
+      await resolveLinkPreview("https://example.com/", { fetchFn: stubFetch(() => htmlResponse(page)) });
+      return performance.now() - started;
+    };
+    for (const shape of shapes) {
+      const quarter = await timed(shape(64 * 1024));
+      const whole = await timed(shape(256 * 1024));
+      // Quick is fine on any machine. A slow one still grows with the page:
+      // about 4 times for 4 times the page, never 16.
+      if (whole > 400) assert.ok(whole < quarter * 8, `${Math.round(whole)} ms, a quarter of it ${Math.round(quarter)} ms`);
+    }
+  });
+
+  it("ends a tag whose value has an apostrophe and no quotes, as a browser does", async () => {
+    // A quote opens a value only after "=": this one is a letter of it.
+    const page = "<html><head><meta name=keywords content=rock'n'roll's>" +
+      "<meta name=description content=\"After it\"></head></html>";
+    const preview = await resolveLinkPreview("https://example.com/", {
+      fetchFn: stubFetch(() => htmlResponse(page)),
+    });
+    assert.equal(preview.description, "After it");
   });
 });
 describe("preview resolution respects its time budget", () => {
