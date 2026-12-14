@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewNeedsName, previewText } from "../lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewLine, previewNeedsName, previewText } from "../lib/message-preview.js";
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const app = read("app.js");
@@ -68,7 +68,7 @@ describe("a message in one line", () => {
   });
 
   it("is what the chat list shows, kept that way by the backend and the page", () => {
-    assert.match(app, /: \$\{previewText\(r\.lastMessage\)\}`/);
+    assert.match(app, /previewLine\(r\.lastMessage, /);
     assert.match(app, /if \(!isSystem && msgText\) room\.lastMessage = newestLastMessage\(room\.lastMessage, lastMessageOf\(msg\)\);/);
     assert.match(p2p, /if \(!isSystem && !isReaction && msgText\) room\.lastMessage = newestLastMessage\(room\.lastMessage, lastMessageOf\(msg\)\);/);
     // Kept from before: read again from the chat's log when it opens.
@@ -148,5 +148,23 @@ describe("the newest message stays on the chat list", () => {
     }
     assert.equal(app.match(/room\.lastMessage = newestLastMessage\(room\.lastMessage, /g)?.length, 3);
     assert.equal(p2p.match(/room\.lastMessage = newestLastMessage\(room\.lastMessage, /g)?.length, 2);
+  });
+});
+
+describe("the chat list's line", () => {
+  it("says You for your own last message, as it was sent and as the list reads it again", () => {
+    // The backend keeps the name a message went under: read again, the list
+    // showed "Test Lee: Photo" for Lee's own picture.
+    const kept = { sender: "a1b2c3d4", senderName: "Test Lee", ...file("beach.jpg"), timestamp: 1 };
+    assert.equal(previewLine(kept, true), "You: Photo");
+    assert.equal(previewLine({ sender: "a1b2c3d4", senderName: "Test Lee", message: "reacted 👍" }, true), "You: reacted 👍");
+    assert.equal(previewLine(kept, false), "Test Lee: Photo");
+    assert.equal(previewLine({ sender: "e5f6a7b8", message: "hi" }), "e5f6a7b8: hi");
+    assert.equal(previewLine(null, true), "");
+  });
+
+  it("is what the chat list shows, told whether the sender is one of your devices", () => {
+    assert.match(app, /previewLine\(r\.lastMessage, isOwnId\(r\.lastMessage\.sender\)\)/);
+    assert.doesNotMatch(app, /r\.lastMessage\.senderName \|\| r\.lastMessage\.sender\}: /);
   });
 });

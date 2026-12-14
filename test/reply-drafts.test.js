@@ -60,7 +60,7 @@ describe("a reply in progress", () => {
     const set = between("function setReplyTarget(", "\n}\n");
     assert.match(set, /storeReplyId\(roomKey, target\?\.id \|\| ""\);/);
     assert.match(set, /if \(roomKey === S\.activeRoom\) showReplyBar\(target\);/);
-    assert.match(app, /\$\("reply-cancel"\)\?\.addEventListener\("click", \(\) => setReplyTarget\(S\.activeRoom, null\)\);/);
+    assert.match(app, /\$\("reply-cancel"\)\?\.addEventListener\("click", \(\) => \{\s*setReplyTarget\(S\.activeRoom, null\);[^}]*\$\("message-input"\)\?\.focus\(\);/);
   });
 
   it("goes out with the message from its own room, and comes back if it was not sent", () => {
