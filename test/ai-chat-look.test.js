@@ -85,7 +85,7 @@ describe("icon buttons", () => {
     const tags = [...html.matchAll(/<button\b[^>]*>/g)].map(([tag]) => tag)
       .filter((tag) => /class="[^"]*\bicon-btn\b/.test(tag) || /id="(send-btn|scroll-to-bottom)"/.test(tag));
     const ids = tags.map((tag) => tag.match(/id="([^"]+)"/)?.[1]);
-    for (const id of ["discover-btn", "join-room-btn", "create-room-btn", "settings-btn", "chats-btn",
+    for (const id of ["discover-btn", "settings-btn", "chats-btn",
       "chat-search-btn", "reply-cancel", "attach-btn", "emoji-btn", "send-btn", "scroll-to-bottom"]) {
       assert.ok(ids.includes(id), `${id} is an icon button`);
     }

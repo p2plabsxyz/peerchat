@@ -55,6 +55,7 @@ import { mayFocusComposer } from "./lib/composer-focus.js";
 import { messageLabel, rowStays, stepTo } from "./lib/message-keys.js";
 import { copyableLink } from "./lib/link-copy.js";
 import { mimeFromName, openAction } from "./lib/file-open.js";
+import { clampWidth, maxWidth, MIN_WIDTH, readWidth, saveWidth, widthForKey } from "./lib/chat-list-width.js";
 import {
   findMatch,
   queryMatcher,
@@ -1453,12 +1454,25 @@ $("onboard-submit")?.addEventListener("click", async () => {
   }
 });
 
+// Your picture and name at the top of the chats, with this device's label:
+// what everyone else sees. A click on them shows your profile.
+function renderOwnProfile() {
+  if (!S.profile) return;
+  const name = S.profile.displayName || S.profile.username || "";
+  $("sidebar-avatar").src = avatar(S.profile.username, 32, S.profile.avatar);
+  $("sidebar-username").textContent = name;
+  $("sidebar-profile")?.setAttribute("aria-label", name ? `Your profile, ${name}` : "Your profile");
+}
+
+$("sidebar-profile")?.addEventListener("click", () => {
+  if (!S.profile?.id) return;
+  showUserInfo(S.profile.id, S.profile.displayName || S.profile.username, { roomKey: null });
+});
+
 function showApp() {
   $("onboarding")?.setAttribute("hidden", "");
   $("app")?.removeAttribute("hidden");
-  $("sidebar-avatar").src = avatar(S.profile.username, 32, S.profile.avatar);
-  // With this device's label: what everyone else sees.
-  $("sidebar-username").textContent = S.profile.displayName || S.profile.username;
+  renderOwnProfile();
   renderRoomList();
   initAudio();
   resizeMessageField();
@@ -3124,8 +3138,7 @@ function connectGlobalSSE() {
       if (peerId === S.profile?.id) {
         chat.getProfile().then((profile) => {
           S.profile = profile;
-          $("sidebar-username").textContent = profile.displayName || profile.username;
-          $("sidebar-avatar").src = avatar(profile.username, 32, profile.avatar);
+          renderOwnProfile();
         }).catch(() => {});
       } else if (!isOwnId(peerId)) {
         // It may be another of this person's devices, proven just now.
@@ -3966,24 +3979,34 @@ function refreshPresence(peerId) {
   if ($("discover-search")?.value) renderDiscoverList();
 }
 
-function showUserInfo(senderId, displayName) {
+// A person's profile: picture, name, bio and whether they are here. From a
+// room it also says when they joined it. Your own shows what you saved, as
+// everyone else sees it, with Edit profile in place of Message.
+function showUserInfo(senderId, displayName, { roomKey = S.activeRoom } = {}) {
+  const isSelf = !!senderId && senderId === S.profile?.id;
   const peer = S.peerProfiles[senderId];
-  const name = peer?.username || displayName || senderId;
+  const name = isSelf
+    ? (S.profile.displayName || S.profile.username)
+    : (peer?.username || displayName || senderId);
   _uiCurrentPeerId = senderId;
   _uiCurrentPeerName = name;
 
-  $("ui-avatar").src = avatar(name, 64, peer?.avatar || null);
+  $("ui-avatar").src = isSelf
+    ? avatar(S.profile.username, 64, S.profile.avatar)
+    : avatar(name, 64, peer?.avatar || null);
   $("ui-name").textContent = name;
-  $("ui-bio").textContent = peer?.bio || "";
+  $("ui-bio").textContent = (isSelf ? S.profile.bio : peer?.bio) || "";
 
   renderUserStatus(senderId);
 
-  const room = S.rooms[S.activeRoom];
+  const room = roomKey ? S.rooms[roomKey] : null;
   const member = room?.members?.[senderId];
   $("ui-joined").textContent = member?.joinedAt ? `Joined ${formatDate(member.joinedAt)}` : "";
 
-  const isSelf = senderId === S.profile?.id;
   const blocked = isPeerBlocked(senderId);
+
+  const editBtn = $("ui-edit-btn");
+  if (editBtn) editBtn.style.display = isSelf ? "" : "none";
 
   const msgBtn = $("ui-message-btn");
   if (msgBtn) {
@@ -4270,6 +4293,11 @@ $("ui-message-btn")?.addEventListener("click", () => {
   if (_uiCurrentPeerId) openDM(_uiCurrentPeerId, _uiCurrentPeerName);
 });
 
+$("ui-edit-btn")?.addEventListener("click", () => {
+  closeAllModals();
+  openSettings();
+});
+
 $("ui-block-btn")?.addEventListener("click", () => {
   if (!_uiCurrentPeerId) return;
   if (isPeerBlocked(_uiCurrentPeerId)) {
@@ -4477,7 +4505,7 @@ $("requests-btn")?.addEventListener("click", () => {
 $("requests-close")?.addEventListener("click", () => closeAllModals());
 
 
-$("settings-btn")?.addEventListener("click", () => {
+function openSettings() {
   $("set-username").value = S.profile?.username || "";
   // The label is fixed to this device. The name is shared with the person's
   // other devices and can be changed on any of them.
@@ -4492,7 +4520,8 @@ $("settings-btn")?.addEventListener("click", () => {
   pendingAvatar = null;
   renderBlockedList();
   openModal("settings-modal");
-});
+}
+$("settings-btn")?.addEventListener("click", openSettings);
 
 $("settings-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -4544,8 +4573,7 @@ $("settings-form")?.addEventListener("submit", async (e) => {
       }
     }
     cleanupStaleSelfEntries();
-    $("sidebar-avatar").src = avatar(username, 32, profile.avatar);
-    $("sidebar-username").textContent = profile.displayName || username;
+    renderOwnProfile();
     pendingAvatar = null;
     closeAllModals();
   } catch (err) { alert(err.message); }
@@ -5120,6 +5148,78 @@ if (messagesContainer && chatFoot && typeof ResizeObserver === "function") {
     const { scrollTop, scrollHeight, clientHeight } = messagesContainer;
     if (scrollHeight - scrollTop - clientHeight - grew < 48) messagesContainer.scrollTop += grew;
   }).observe(chatFoot);
+}
+
+// The bar between the chats and the conversation (lib/chat-list-width.js).
+// A drag or an arrow key moves it, a double click or Enter puts it back, and
+// the width is kept on this computer. Whoever was reading the newest message
+// keeps it in view while the conversation gets wider or narrower.
+const chatList = $("sidebar");
+const chatListBar = $("chat-list-resizer");
+if (chatList && chatListBar) {
+  const pageWidth = () => document.documentElement.clientWidth || window.innerWidth || 0;
+  const listWidth = () => Math.round(chatList.getBoundingClientRect().width);
+  const showValue = () => {
+    chatListBar.setAttribute("aria-valuemin", String(MIN_WIDTH));
+    chatListBar.setAttribute("aria-valuemax", String(maxWidth(pageWidth())));
+    const now = listWidth();
+    if (now > 0) chatListBar.setAttribute("aria-valuenow", String(now));
+  };
+  const setWidth = (width) => {
+    const box = messagesContainer;
+    const atNewest = !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+    if (width == null) chatList.style.removeProperty("--chat-list-width");
+    else chatList.style.setProperty("--chat-list-width", `${clampWidth(width, pageWidth())}px`);
+    if (atNewest) box.scrollTop = box.scrollHeight;
+    showValue();
+  };
+  const kept = readWidth(localStorage);
+  if (kept != null) chatList.style.setProperty("--chat-list-width", `${kept}px`);
+
+  let drag = null;
+  let frame = 0;
+  chatListBar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    // Whatever had the keys keeps them: a message being written goes on.
+    e.preventDefault();
+    drag = { pointerId: e.pointerId, startX: e.clientX, startWidth: listWidth(), x: e.clientX };
+    chatListBar.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing-chat-list");
+  });
+  chatListBar.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.x = e.clientX;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (drag) setWidth(drag.startWidth + drag.x - drag.startX);
+    });
+  });
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const moved = drag.x !== drag.startX;
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    if (moved) setWidth(drag.startWidth + drag.x - drag.startX);
+    drag = null;
+    document.body.classList.remove("resizing-chat-list");
+    if (moved) saveWidth(localStorage, listWidth());
+  };
+  chatListBar.addEventListener("pointerup", endDrag);
+  chatListBar.addEventListener("pointercancel", endDrag);
+  chatListBar.addEventListener("lostpointercapture", endDrag);
+  chatListBar.addEventListener("dblclick", () => {
+    setWidth(null);
+    saveWidth(localStorage, null);
+  });
+  chatListBar.addEventListener("keydown", (e) => {
+    const next = widthForKey(e.key, listWidth(), pageWidth(), { shift: e.shiftKey });
+    if (next === undefined) return;
+    e.preventDefault();
+    setWidth(next);
+    saveWidth(localStorage, next == null ? null : listWidth());
+  });
+  chatListBar.addEventListener("focus", showValue);
+  window.addEventListener("resize", showValue);
 }
 
 init();

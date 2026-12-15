@@ -30,6 +30,14 @@
   --badge-fg:    #fff;
   --online:      #22c55e;
   --surface-mix: var(--browser-theme-background);
+  /* A conversation fills an ordinary window, a little in from each side,
+     and keeps to a wide column only on a very wide one. AI Chat's answers
+     keep to --column, which is narrower. */
+  --chat-column: 1400px;
+  /* The chat list's width until the bar beside it is moved, as it always
+     was: a third of the window, from 200px up to 360px. The bar sets its
+     own on the list (lib/chat-list-width.js). */
+  --chat-list-width: clamp(200px, 34vw, 360px);
 }
 
 /* See-through theme: the chat shows what is behind it, and popups, menus
@@ -124,30 +132,77 @@ html, body {
 
 /* ---- Sidebar: the chats, as AI Chat lists its own ---- */
 #sidebar {
-  /* A little narrower on a smaller window, before the chats step aside
-     altogether (the narrow window rules at the end). */
-  width: clamp(260px, 30vw, 300px);
+  /* Never more than half the window, so a width kept from a wider one
+     still fits. */
+  width: var(--chat-list-width);
+  min-width: 220px; max-width: min(560px, 50vw);
   flex-shrink: 0;
   background: var(--list-bg);
   display: flex; flex-direction: column;
 }
 
-/* Who you are, then finding people, joining, a new room and settings. */
+/* Who you are, then finding people and settings. */
 #sidebar-header {
   display: flex; align-items: center; gap: 2px;
-  padding: 0.7rem 0.6rem 0.3rem 1rem;
+  padding: 0.7rem 0.6rem 0.3rem 0.75rem;
 }
+/* Your picture and name: a click shows your profile as others see it. */
 #sidebar-profile {
+  all: unset; box-sizing: border-box; cursor: pointer;
   display: flex; align-items: center; gap: 0.5rem;
-  flex: 1; min-width: 0; margin-right: 4px;
+  min-width: 0; margin-right: auto; padding: 4px 10px 4px 4px;
+  border-radius: 999px;
+  transition: background 0.12s;
 }
-#sidebar-avatar { width: 24px; height: 24px; }
+#sidebar-profile:hover { background: var(--hover); }
+#sidebar-profile:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#sidebar-avatar { width: 24px; height: 24px; flex-shrink: 0; }
 #sidebar-username {
   font-size: 0.92rem; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#create-room-btn .icon { width: 22px; height: 22px; }
 #settings-btn .icon { width: 17px; height: 17px; }
+
+/* New Room and Join Room, each with its icon, as the phone has them. */
+#sidebar-actions {
+  display: flex; gap: 8px;
+  padding: 6px 8px 8px;
+}
+.pill-btn {
+  all: unset; box-sizing: border-box; cursor: pointer;
+  flex: 1 1 0; min-width: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--text);
+  font-family: var(--font); font-size: 0.82rem; font-weight: 500;
+  white-space: nowrap; overflow: hidden;
+  transition: background 0.12s;
+}
+.pill-btn:hover { background: var(--hover); filter: none; }
+.pill-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pill-btn .icon { width: 15px; height: 15px; }
+
+/* The bar between the chats and the conversation. It takes no room of its
+   own: it lies over their edges, and a line shows on it while it is pointed
+   at, held or focused. */
+#chat-list-resizer {
+  flex: 0 0 8px; margin: 0 -6px 0 -2px;
+  position: relative; z-index: 5;
+  cursor: col-resize; touch-action: none;
+}
+#chat-list-resizer::after {
+  content: "";
+  position: absolute; top: 0; bottom: 0; left: 1px; width: 2px;
+  background: transparent;
+  transition: background 0.15s 0.1s;
+}
+#chat-list-resizer:hover::after,
+#chat-list-resizer:focus-visible::after,
+.resizing-chat-list #chat-list-resizer::after { background: var(--accent); transition-delay: 0s; }
+#chat-list-resizer:focus-visible { outline: none; }
+/* While the bar is dragged, the pointer drags it and selects nothing. */
+.resizing-chat-list,
+.resizing-chat-list * { cursor: col-resize !important; user-select: none; }
 
 #sidebar-body {
   flex: 1;
@@ -190,7 +245,8 @@ html, body {
 .chat-footer a:hover { color: var(--accent); }
 .chat-footer-sep { color: var(--muted); margin: 0 0.35rem; }
 
-/* Room item: no lines between rows, a soft fill for the open one. */
+/* Room item: no lines between rows, a soft fill for the open one. Pointing at
+   a row fills nothing: its name turns bold and its last message bright. */
 .room-item {
   display: flex; align-items: center; gap: 0.6rem;
   padding: 0.5rem 0.5rem 0.5rem 0.6rem;
@@ -198,8 +254,9 @@ html, body {
   cursor: pointer; position: relative;
   transition: background 0.12s;
 }
-.room-item:hover { background: var(--hover); }
 .room-item.active { background: var(--selected); }
+.room-item:hover .room-name { font-weight: 700; }
+.room-item:hover .room-preview { color: var(--text); }
 
 .room-item .room-avatar {
   width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
@@ -216,6 +273,7 @@ html, body {
   font-size: 0.75rem; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   display: block; margin-top: 1px; text-align: left;
+  transition: color 0.12s;
 }
 .room-item .room-draft { color: var(--accent); }
 /* The time on top, and under it the unread count, then the mute and pin icons.
@@ -358,10 +416,10 @@ html, body {
 #chat-room-peers[data-presence="online"]::before { background: var(--online); }
 #chat-room-peers[data-presence="idle"]::before { background: #f0b232; }
 
-/* A wide window: the conversation keeps to a column a person can read,
-   as in AI Chat. */
+/* The conversation runs 1rem in from each side, in line with the room's name
+   above it. Only on a very wide window does it keep to a column. */
 #messages, #message-form, .select-bar, .chat-message-search-panel {
-  padding-inline: max(1rem, calc((100% - var(--column)) / 2));
+  padding-inline: max(1rem, calc((100% - var(--chat-column)) / 2));
 }
 
 #messages {
@@ -1409,12 +1467,15 @@ a:hover { text-decoration: none; }
 @media (max-width: 700px) {
   #chats-btn { display: inline-flex; }
   #sidebar { display: none; }
+  /* The chats come and go over the conversation here, at a width of their
+     own, so there is no bar to move. */
+  #chat-list-resizer { display: none; }
   #app.chats-open #sidebar {
     display: flex; position: fixed; z-index: 30; top: 0; bottom: 0; left: 0;
-    width: min(300px, 86vw); min-width: 0; box-shadow: 0 0 24px rgba(0, 0, 0, 0.2);
+    width: min(300px, 86vw); min-width: 0; max-width: none; box-shadow: 0 0 24px rgba(0, 0, 0, 0.2);
   }
   html[data-theme="transparent"] #app.chats-open #sidebar { background: var(--popup-bg); }
   #app.chats-open #chats-shade { display: block; position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.3); }
-  #app:has(#chat-empty:not([style*="none"])) #sidebar { display: flex; width: 100%; }
+  #app:has(#chat-empty:not([style*="none"])) #sidebar { display: flex; width: 100%; max-width: none; }
   #app:has(#chat-empty:not([style*="none"])) #chat-panel { display: none; }
 }

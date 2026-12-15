@@ -33,14 +33,16 @@
       <!-- Sidebar -->
       <aside id="sidebar">
         <div id="sidebar-header">
-          <div id="sidebar-profile">
-            <img id="sidebar-avatar" class="avatar" />
+          <button type="button" id="sidebar-profile" title="Your profile" aria-label="Your profile" aria-haspopup="dialog">
+            <img id="sidebar-avatar" class="avatar" alt="" />
             <span id="sidebar-username"></span>
-          </div>
+          </button>
           <button type="button" id="discover-btn" class="icon-btn" title="Find people" aria-label="Find people"><span class="icon icon-people"></span></button>
-          <button type="button" id="join-room-btn" class="icon-btn" title="Join Room" aria-label="Join Room"><span class="icon icon-link"></span></button>
-          <button type="button" id="create-room-btn" class="icon-btn" title="New Room" aria-label="New Room"><span class="icon icon-plus"></span></button>
           <button type="button" id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings"><span class="icon icon-gear"></span></button>
+        </div>
+        <div id="sidebar-actions">
+          <button type="button" id="create-room-btn" class="pill-btn"><span class="icon icon-plus" aria-hidden="true"></span>New Room</button>
+          <button type="button" id="join-room-btn" class="pill-btn"><span class="icon icon-link" aria-hidden="true"></span>Join Room</button>
         </div>
         <div id="sidebar-body">
           <button type="button" id="requests-btn" class="requests-btn" hidden></button>
@@ -55,6 +57,12 @@
           </footer>
         </div>
       </aside>
+
+      <!-- The bar between the chats and the conversation: drag it, or focus
+           it and use the arrow keys, to make the chats wider or narrower. -->
+      <div id="chat-list-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="sidebar"
+        aria-label="Chat list width" aria-valuemin="220" aria-valuemax="560" aria-valuenow="360"
+        title="Drag to resize. Double-click for the usual width."></div>
 
       <!-- On a narrow window the chats open over the conversation, and a
            click beside them puts them away. -->
@@ -312,6 +320,7 @@
         <div class="modal-actions">
           <button type="button" class="btn-secondary" data-close>Close</button>
           <button type="button" id="ui-message-btn">Message</button>
+          <button type="button" id="ui-edit-btn">Edit profile</button>
         </div>
         <div class="user-info-safety">
           <button type="button" id="ui-block-btn" class="link-btn danger"></button>
