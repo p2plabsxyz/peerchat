@@ -22,6 +22,10 @@ const TWIN_DM = "e4".repeat(32);
 const BOB = SecretStream.keyPair(Buffer.alloc(32, 11));
 // Another of Ada's devices.
 const TWIN = SecretStream.keyPair(Buffer.alloc(32, 12));
+// Bob's other devices. Two chats with one device are one conversation, shown
+// as one (mergeDirectChats), so each chat here is with a device of its own.
+const BOB_TABLET = SecretStream.keyPair(Buffer.alloc(32, 13));
+const BOB_PHONE = SecretStream.keyPair(Buffer.alloc(32, 14));
 const full = (keyPair) => keyPair.publicKey.toString("hex");
 const short = (keyPair) => full(keyPair).slice(0, 8);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -129,13 +133,13 @@ describe("leaving a direct chat", () => {
 
   before(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "peerchat-dm-left-"));
-    const dm = (roomKey) => room(roomKey, "bob", {
-      isHost: false, isDM: true, dmWith: short(BOB), dmWithKey: full(BOB), pendingAcceptance: false,
+    const dm = (roomKey, device = BOB) => room(roomKey, "bob", {
+      isHost: false, isDM: true, dmWith: short(device), dmWithKey: full(device), pendingAcceptance: false,
     });
     writeFileSync(path.join(dir, "chat.json"), JSON.stringify({
       v: 1, profile: { username: "ada", bio: "", at: 1000 }, peerProfiles: {}, pendingDMs: {},
       link: { key: "cd".repeat(32) }, siblings: [short(TWIN)],
-      rooms: { [GROUP]: room(GROUP, "Launch crew"), [DM]: dm(DM), [LEFT_DM]: dm(LEFT_DM), [TWIN_DM]: dm(TWIN_DM) },
+      rooms: { [GROUP]: room(GROUP, "Launch crew"), [DM]: dm(DM), [LEFT_DM]: dm(LEFT_DM, BOB_TABLET), [TWIN_DM]: dm(TWIN_DM, BOB_PHONE) },
     }));
     initChat(sdk, { storagePath: path.join(dir, "chat.json") });
     await sleep(200);

@@ -181,8 +181,11 @@ describe("on screen", async () => {
   });
 
   it("says Online, Idle or Offline over a direct message, and counts people in a group", () => {
-    assert.match(app, /if \(room\?\.isDM && room\.dmWith\) \{\s+const presence = peerPresence\(room\.dmWith\);\s+el\.textContent = PRESENCE_LABELS\[presence\];/);
+    // On whichever of the other person's devices is here.
+    assert.match(app, /if \(room\?\.isDM && room\.dmWith\) \{\s+const presence = dmPresence\(room\);\s+el\.textContent = PRESENCE_LABELS\[presence\];/);
+    assert.match(app, /function dmPresence\(room\) \{\s+let presence = peerPresence\(room\.dmWith\);/);
     assert.match(app, /function refreshPresence\(peerId\) \{\s+updateRoomPeerCount\(S\.activeRoom\);/);
-    assert.match(css, /#chat-room-peers\[data-presence="idle"\] \{ color: #f0b232; \}/);
+    // The word, with a dot before it in the same yellow as the member list's.
+    assert.match(css, /#chat-room-peers\[data-presence="idle"\]::before \{ background: #f0b232; \}/);
   });
 });

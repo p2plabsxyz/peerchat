@@ -1,3 +1,5 @@
+import { createWordMatcher, parseWordList } from "./lib/word-match.js";
+
 export const MAX_MSGS_PER_WINDOW = 10;
 export const WINDOW_MS = 10_000;
 export const WARNING_THRESHOLD = 1;
@@ -34,47 +36,45 @@ const THREAT_PATTERNS = [
 ];
 
 let _badWords = new Set();
+let _wordMatcher = createWordMatcher([]);
 let _badWordsReady = false;
 let _badWordsLoadPromise = null;
-const BAD_WORDS_URL = new URL("./lib/bad-words.txt", import.meta.url);
+// English, then the lists for more languages. Each file's notes say where it
+// comes from and under what license. lib/word-match.js finds their terms.
+const BAD_WORDS_URLS = ["bad-words.txt", "bad-words-ldnoobw.txt", "bad-words-toxicity-200.txt"]
+  .map((name) => new URL(`./lib/${name}`, import.meta.url));
 
-function parseBadWordsList(text) {
-  const words = new Set();
-  for (const raw of text.split(/\r?\n/)) {
-    const word = raw.trim().toLowerCase();
-    if (word && /^[a-z0-9'.\-]+$/i.test(word)) {
-      words.add(word);
+async function readWordList(url) {
+  try {
+    if (typeof fetch === "function") {
+      const res = await fetch(url.href);
+      if (res.ok) return await res.text();
     }
+  } catch {
   }
-  return words;
+
+  const getBuiltinModule = globalThis.process?.getBuiltinModule;
+  if (typeof getBuiltinModule !== "function") throw new Error(`cannot read ${url.href}`);
+  const fs = getBuiltinModule("fs");
+  const { fileURLToPath } = getBuiltinModule("url");
+  return fs.promises.readFile(fileURLToPath(url), "utf8");
 }
 
 export async function initBadWords() {
   if (_badWordsReady) return;
   if (_badWordsLoadPromise) return _badWordsLoadPromise;
   _badWordsLoadPromise = (async () => {
-    try {
-      if (typeof fetch === "function") {
-        const res = await fetch(BAD_WORDS_URL.href);
-        if (res.ok) {
-          _badWords = parseBadWordsList(await res.text());
-          return;
-        }
-      }
-    } catch {
-    }
-
-    const getBuiltinModule = globalThis.process?.getBuiltinModule;
-    if (typeof getBuiltinModule === "function") {
-      try {
-        const fs = getBuiltinModule("fs");
-        const { fileURLToPath } = getBuiltinModule("url");
-        const text = await fs.promises.readFile(fileURLToPath(BAD_WORDS_URL), "utf8");
-        _badWords = parseBadWordsList(text);
-      } catch (err) {
-        console.warn("[Moderation] Failed to load bad-words list.", err.message);
+    const words = new Set();
+    // One list that fails to load leaves the others working.
+    const results = await Promise.allSettled(BAD_WORDS_URLS.map(readWordList));
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        for (const word of parseWordList(result.value)) words.add(word.toLowerCase());
+      } else {
+        console.warn("[Moderation] Failed to load bad-words list.", result.reason?.message);
       }
     }
+    setBadWords(words);
   })().finally(() => {
     _badWordsReady = true;
     _badWordsLoadPromise = null;
@@ -88,13 +88,13 @@ export function getBadWords() {
 
 export function setBadWords(words) {
   _badWords = words;
+  _wordMatcher = createWordMatcher(words);
   _badWordsReady = true;
 }
 
 
 const URL_RE = /(?:https?:\/\/|hyper:\/\/)?(?:www\.)?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,})(?:[\/\?#][^\s]*)?/gi;
 const HOSTS_LIST_URL = new URL("./lib/adult-domains.hosts", import.meta.url);
-const WORD_SPLIT_RE = /[a-z0-9']+/gi;
 const LOCALHOST_IP_RE = /^(?:0\.0\.0\.0|127\.0\.0\.1|::1)$/i;
 const HOSTS_DOMAIN_RE = /^(?=.{1,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$/i;
 
@@ -264,28 +264,14 @@ export function checkAbuse(text) {
   const threat = checkThreats(text);
   if (threat.flagged) return threat;
 
-  const words = text.match(WORD_SPLIT_RE);
-  if (words) {
-    for (const w of words) {
-      if (_badWords.has(w.toLowerCase())) {
-        return { flagged: true, reason: "abusive language" };
-      }
-    }
-  }
+  if (_wordMatcher.test(text)) return { flagged: true, reason: "abusive language" };
   return { flagged: false, reason: "" };
 }
 
 export function checkNSFW(text) {
   if (!text) return { flagged: false, reason: "" };
 
-  const words = text.match(WORD_SPLIT_RE);
-  if (words) {
-    for (const w of words) {
-      if (_badWords.has(w.toLowerCase())) {
-        return { flagged: true, reason: "NSFW content" };
-      }
-    }
-  }
+  if (_wordMatcher.test(text)) return { flagged: true, reason: "NSFW content" };
   return { flagged: false, reason: "" };
 }
 
@@ -325,7 +311,7 @@ export function checkContent(text, roomMod) {
   //
   // The field is still called nsfwFilter because it is persisted per room and
   // synced between peers; the UI calls it "Profanity & slurs", which describes
-  // lib/bad-words.txt more honestly (only about a quarter of it is sexual).
+  // the word lists more honestly: most of their terms are not sexual.
   if (roomMod?.abuseFilter !== false) {
     const threat = checkThreats(text);
     if (threat.flagged) return threat;
@@ -466,6 +452,7 @@ export function resetAll() {
   _domainsReady = false;
   _domainsLoadPromise = null;
   _badWords = new Set();
+  _wordMatcher = createWordMatcher([]);
   _badWordsReady = false;
   _badWordsLoadPromise = null;
 }

@@ -74,7 +74,7 @@ describe("forwarding messages", () => {
     assert.match(p2p, /const forwarded = body\.forwarded === true;/);
     assert.match(p2p, /\.\.\.\(forwarded && \{ fwd: true \}\),\n {10}\.\.\.\(signed \|\| \{\}\),\n {8}\};/);
     // Signed with the rest, so nobody on the way can add or drop it.
-    assert.match(p2p, /\{ topic: wireTopic\(roomKey\), id, ts, e, sn, \.\.\.outside, fwd: forwarded \}/);
+    assert.match(p2p, /\{ topic: wireTopic\(sendRoom\), id, ts, e, sn, \.\.\.outside, fwd: forwarded \}/);
     assert.match(p2p, /\.\.\.\(forwarded && \{ forwarded: true \}\),/);
     // History, live and passed-on messages from a peer all keep it, from the
     // signed header when there is one.

@@ -27,7 +27,8 @@ describe("messages from your own devices", () => {
     assert.match(p2p, /name: shownRoomName\(k, r\),/);
     assert.match(app, /function makeMsgEl\(msg\) \{\s+const self = isOwnId\(msg\.sender\);/);
     assert.match(app, /room\.name = isOwnId\(peerId\) \? "You" : username;/);
-    // Not unread, and no sound, for what you wrote elsewhere.
-    assert.match(app, /if \(!isSystem && !isOwnId\(msg\.sender\)\) \{\s+if \(rk !== S\.activeRoom \|\| !chatOnScreen\(\)\) \{\s+room\.unreadCount/);
+    // Not unread, and no sound, for what you wrote elsewhere, or for what
+    // was read on one of your devices already.
+    assert.match(app, /if \(!isSystem && !isOwnId\(msg\.sender\) && !readAlready\(room, msg\)\) \{\s+if \(rk !== S\.activeRoom \|\| !chatOnScreen\(\)\) \{\s+room\.unreadCount/);
   });
 });

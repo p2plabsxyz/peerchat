@@ -47,13 +47,15 @@ import { menuPosition } from "./lib/menu-position.js";
 import { findMentions, mentionQueryStart, mentionsPerson, orderMentionCandidates, personName } from "./lib/mentions.js";
 import { chatWithPerson } from "./lib/person-chat.js";
 import { forwardGapMs, forwardItems, isForwardable } from "./lib/forwarding.js";
-import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewText } from "./lib/message-preview.js";
+import { draftPreview, fileKind, lastMessageOf, newestLastMessage, previewLine } from "./lib/message-preview.js";
 import { isLongMessage } from "./lib/read-more.js";
 import { createTimeRefresher, formatTime, nextTimeChangeMs } from "./lib/time-labels.js";
 import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
 import { mayFocusComposer } from "./lib/composer-focus.js";
+import { messageLabel, rowStays, stepTo } from "./lib/message-keys.js";
 import { copyableLink } from "./lib/link-copy.js";
 import { mimeFromName, openAction } from "./lib/file-open.js";
+import { clampWidth, maxWidth, MIN_WIDTH, readWidth, saveWidth, widthForKey } from "./lib/chat-list-width.js";
 import {
   findMatch,
   queryMatcher,
@@ -143,7 +145,7 @@ let creatingRoom = false;
 let messageSearchQuery = "";
 // Long messages opened with Read more, so they stay open when the chat is drawn again.
 const openedLongMessages = new Set();
-let longMessageIds = 0;
+let msgBodyIds = 0;
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function esc(s) { return s.replace(/[&<>"']/g, (c) => ESC[c]); }
@@ -484,14 +486,14 @@ function fileAttachHtml(url, fileNameOpt, fileSizeOpt, extraAttrs = "") {
   const escU = esc(url);
   const escN = esc(name);
   return `<div class="msg-file-attach" data-file-url="${escU}"${extraAttrs}>
-    <div class="msg-file-attach-open" role="link" tabindex="0" aria-label="Open file in new tab">
+    <div class="msg-file-attach-open" role="link" tabindex="0" aria-label="Open ${escN} in new tab">
       <div class="msg-file-attach-icon"><img class="msg-file-attach-icon-img" src="./assets/svg/p2p.svg" alt="" width="36" height="36" /></div>
       <div class="msg-file-attach-info">
         <span class="msg-file-attach-name">${escN}</span>
         ${sizeLbl ? `<span class="msg-file-attach-size">${esc(sizeLbl)}</span>` : ""}
       </div>
     </div>
-    <button type="button" class="msg-file-attach-dl-btn" aria-label="Download file" data-file-url="${escU}" data-file-name="${escN}"${extraAttrs}>
+    <button type="button" class="msg-file-attach-dl-btn" aria-label="Download ${escN}" data-file-url="${escU}" data-file-name="${escN}"${extraAttrs}>
       <img class="msg-file-attach-dl-icon" src="./assets/svg/download.svg" alt="" width="20" height="20" />
     </button>
   </div>`;
@@ -504,14 +506,14 @@ function largeMediaHtml(url, fileNameOpt, fileSizeOpt, mediaType, extraAttrs = "
   const escN = esc(name);
   const iconSvg = './assets/svg/p2p.svg';
   return `<div class="msg-file-attach large-media-placeholder" data-file-url="${escU}" data-large-type="${mediaType}"${extraAttrs}>
-    <div class="msg-file-attach-open" role="button" tabindex="0" aria-label="Load media">
+    <div class="msg-file-attach-open" role="button" tabindex="0" aria-label="Load ${escN}">
       <div class="msg-file-attach-icon"><img class="msg-file-attach-icon-img" src="${iconSvg}" alt="" width="36" height="36" /></div>
       <div class="msg-file-attach-info">
         <span class="msg-file-attach-name">${escN}</span>
         ${sizeLbl ? `<span class="msg-file-attach-size">${esc(sizeLbl)}</span>` : ""}
       </div>
     </div>
-    <button type="button" class="msg-file-attach-dl-btn" aria-label="Download file" data-file-url="${escU}" data-file-name="${escN}"${extraAttrs}>
+    <button type="button" class="msg-file-attach-dl-btn" aria-label="Download ${escN}" data-file-url="${escU}" data-file-name="${escN}"${extraAttrs}>
       <img class="msg-file-attach-dl-icon" src="./assets/svg/download.svg" alt="" width="20" height="20" />
     </button>
   </div>`;
@@ -1021,6 +1023,8 @@ function showReactPicker(anchor, roomKey, msgId) {
   closeReactPicker();
   const picker = document.createElement("div");
   picker.className = "react-picker";
+  picker.setAttribute("role", "toolbar");
+  picker.setAttribute("aria-label", "React");
   for (const em of REACT_EMOJIS) {
     const b = document.createElement("button");
     b.type = "button";
@@ -1030,6 +1034,8 @@ function showReactPicker(anchor, roomKey, msgId) {
       e.stopPropagation();
       closeReactPicker();
       sendReaction(roomKey, msgId, em);
+      // Picked by keyboard: the focus goes back to the message.
+      if (e.detail === 0) focusBackToMsg();
     });
     picker.appendChild(b);
   }
@@ -1042,6 +1048,8 @@ function showReactPicker(anchor, roomKey, msgId) {
     if (!picker.contains(ev.target)) { closeReactPicker(); document.removeEventListener("click", dismiss, true); }
   };
   setTimeout(() => document.addEventListener("click", dismiss, true), 0);
+  picker.addEventListener("keydown", (e) => popupKeys(e, picker, closeReactPicker));
+  picker.querySelector("button")?.focus();
 }
 
 const _blobUrlCache = new Map();
@@ -1157,6 +1165,15 @@ async function saveDrafts() {
 // that renders but is not recognised by the screener uploads unchecked.
 function isImageFile(name) { return /\.(jpg|jpeg|png|gif|webp|svg|avif|heic|heif)$/i.test(name); }
 function isVideoFile(name) { return /\.(mp4|webm|mov|ogg|m4v|mkv|avi|3gp)$/i.test(name); }
+
+// Read already on one of this person's devices, as far as the chat says: a
+// message from before that time is not news, though it comes now.
+function readAlready(room, msg) {
+  const upTo = Number(room?.readUpTo) || 0;
+  // Not one still ahead of this computer's clock: it came from a clock running
+  // ahead, and what others send meanwhile is new (lib/read-sync.js).
+  return upTo > 0 && upTo <= Date.now() && Number(msg?.timestamp) <= upTo;
+}
 
 function updateTabTitle() {
   let total = 0;
@@ -1446,12 +1463,25 @@ $("onboard-submit")?.addEventListener("click", async () => {
   }
 });
 
+// Your picture and name at the top of the chats, with this device's label:
+// what everyone else sees. A click on them shows your profile.
+function renderOwnProfile() {
+  if (!S.profile) return;
+  const name = S.profile.displayName || S.profile.username || "";
+  $("sidebar-avatar").src = avatar(S.profile.username, 32, S.profile.avatar);
+  $("sidebar-username").textContent = name;
+  $("sidebar-profile")?.setAttribute("aria-label", name ? `Your profile, ${name}` : "Your profile");
+}
+
+$("sidebar-profile")?.addEventListener("click", () => {
+  if (!S.profile?.id) return;
+  showUserInfo(S.profile.id, S.profile.displayName || S.profile.username, { roomKey: null });
+});
+
 function showApp() {
   $("onboarding")?.setAttribute("hidden", "");
   $("app")?.removeAttribute("hidden");
-  $("sidebar-avatar").src = avatar(S.profile.username, 32, S.profile.avatar);
-  // With this device's label: what everyone else sees.
-  $("sidebar-username").textContent = S.profile.displayName || S.profile.username;
+  renderOwnProfile();
   renderRoomList();
   initAudio();
   resizeMessageField();
@@ -1631,7 +1661,10 @@ function resetMessageSearch() {
   const btn = $("chat-search-btn");
   if (inp) inp.value = "";
   if (panel) panel.hidden = true;
-  if (btn) btn.classList.remove("active");
+  if (btn) {
+    btn.classList.remove("active");
+    btn.setAttribute("aria-expanded", "false");
+  }
 }
 
 function closeMessageSearchPanel() {
@@ -1647,6 +1680,7 @@ function openMessageSearchPanel() {
   if (!panel || !btn) return;
   panel.hidden = false;
   btn.classList.add("active");
+  btn.setAttribute("aria-expanded", "true");
   messageSearchQuery = inp?.value || "";
   queueMicrotask(() => inp?.focus());
   if (S.activeRoom) renderMessages(S.activeRoom);
@@ -1663,12 +1697,12 @@ function toggleMessageSearchPanel() {
 // out. drafts: each chat's unsent words, read once for the whole list.
 function makeRoomEl(r, matcher, drafts) {
   const el = document.createElement("div");
-  el.className = "room-item" + (S.activeRoom === r.roomKey ? " active" : "");
+  el.className = "room-item" + (S.activeRoom === r.roomKey ? " active" : "") + (r.unreadCount > 0 ? " unread" : "");
   el.dataset.key = r.roomKey;
 
   // A file reads as its name, or as a photo or video. See lib/message-preview.js.
   const preview = r.lastMessage
-    ? `${r.lastMessage.senderName || r.lastMessage.sender}: ${previewText(r.lastMessage)}`
+    ? previewLine(r.lastMessage, isOwnId(r.lastMessage.sender))
     : "No messages yet";
   // Words typed and not sent show in its place, as in other chat apps, until
   // they are sent or cleared. The open chat has them in its message box.
@@ -1690,7 +1724,7 @@ function makeRoomEl(r, matcher, drafts) {
         ${r.isPinned ? '<img src="./assets/svg/pin.svg" class="room-icon" alt="Pinned" title="Pinned" />' : ""}
       </span>
     </div>
-    <button class="room-dots" title="Options">&#8942;</button>
+    <button type="button" class="room-dots" title="Options" aria-label="Options"><span class="icon icon-dots"></span></button>
   `;
 
   el.querySelector(".room-dots").addEventListener("click", (e) => {
@@ -1743,7 +1777,7 @@ function applyDMComposerGate(roomKey, { focus = false } = {}) {
   const offlineNote = $("dm-offline-note");
   if (offlineNote) {
     const peerOffline = !!(room.isDM && room.dmWith && !blockedByPeer && !blockedByMe && !leftByPeer && !declined &&
-      !S.onlinePeers.has(room.dmWith));
+      dmPresence(room) === "offline");
     offlineNote.style.display = peerOffline ? "" : "none";
     if (peerOffline) {
       const peerName = S.peerProfiles[room.dmWith]?.username || room.name || room.dmWith;
@@ -1832,6 +1866,7 @@ async function openRoom(roomKey) {
 
   $("chat-empty").style.display = "none";
   $("chat-active").style.display = "flex";
+  showChats(false);
   $("chat-room-avatar").src = avatar(room.name, 32, room.avatar);
   $("chat-room-name").textContent = room.name || roomKey.slice(0, 8) + "...";
   showRoomStatus(roomKey);
@@ -1937,6 +1972,9 @@ function renderMessages(roomKey, scrollToBottom = true, lastReadTs = 0) {
   const savedScroll = container.scrollTop;
   const wasAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
   const loadedMedia = collectLoadedMedia(container.querySelectorAll(".msg-file-img"));
+  // A message with the focus keeps it, so a keyboard is not sent back to the
+  // top of the page when the chat is drawn again.
+  const keptFocus = focusedMessage(container);
   container.innerHTML = "";
   const dz = document.createElement("div");
   dz.id = "dropzone";
@@ -1992,6 +2030,7 @@ function renderMessages(roomKey, scrollToBottom = true, lastReadTs = 0) {
   }
   // Before the scroll is set, so the pane already has its pictures' heights.
   restoreLoadedMedia(container.querySelectorAll(".msg-file-img, [data-large-type]"), loadedMedia);
+  if (keptFocus) focusMessage(keptFocus, { preventScroll: true });
   if (scrollToBottom) {
     const divider = document.getElementById("unread-divider");
     // Only when the unread run starts above the last screenful. Two new
@@ -2064,7 +2103,7 @@ function schedulePresencePrune() {
 function roomOnlineCount(roomKey) {
   const room = S.rooms[roomKey];
   if (!room) return 0;
-  if (room.isDM) return (room.dmWith && S.onlinePeers.has(room.dmWith)) ? 1 : 0;
+  if (room.isDM) return (room.dmWith && dmPresence(room) !== "offline") ? 1 : 0;
   return Object.keys(room.members || {}).filter(id => (id === S.profile?.id) || S.onlinePeers.has(id)).length;
 }
 
@@ -2080,7 +2119,7 @@ function showRoomStatus(roomKey) {
   const el = $("chat-room-peers");
   if (!el) return;
   if (room?.isDM && room.dmWith) {
-    const presence = peerPresence(room.dmWith);
+    const presence = dmPresence(room);
     el.textContent = PRESENCE_LABELS[presence];
     el.dataset.presence = presence;
     return;
@@ -2171,6 +2210,12 @@ function makeMsgEl(msg) {
 
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
+  // Reached by Tab, so a keyboard gets to React, Reply and More, which come
+  // to the message with the focus. A screen reader says who sent it and when,
+  // then its words.
+  bubble.tabIndex = 0;
+  bubble.setAttribute("role", "article");
+  bubble.setAttribute("aria-label", messageLabel(displayName, msg.timestamp));
 
   if (msg.forwarded) {
     const forwarded = document.createElement("div");
@@ -2190,14 +2235,15 @@ function makeMsgEl(msg) {
 
   const textNode = document.createElement("div");
   textNode.className = "msg-bubble-body";
+  textNode.id = `msg-body-${++msgBodyIds}`;
   textNode.innerHTML = linkify(msg.message, msg);
   wireCodeCopy(textNode);
   bubble.appendChild(textNode);
+  bubble.setAttribute("aria-describedby", textNode.id);
   // A long text shows its first lines and Read more. Files and media are
   // never cut, so nothing sent is hidden behind it.
   if (isLongMessage(msg.message) && !textNode.querySelector("img, video, audio, iframe, .msg-file-attach, .large-media-placeholder")) {
     const key = msg.id || "";
-    textNode.id = `msg-body-${++longMessageIds}`;
     textNode.classList.add("msg-collapsible");
     textNode.classList.toggle("msg-collapsed", !(key && openedLongMessages.has(key)));
     const more = document.createElement("button");
@@ -2234,19 +2280,12 @@ function makeMsgEl(msg) {
     if (warningNote) bubble.appendChild(warningNote);
   }
 
-  const reactTrigger = document.createElement("button");
-  reactTrigger.type = "button";
-  reactTrigger.className = "msg-react-trigger";
-  reactTrigger.innerHTML = `<img src="./assets/svg/smile.svg" alt="" width="16" height="16" />`;
-  reactTrigger.addEventListener("click", (e) => {
-    e.stopPropagation();
-    showReactPicker(reactTrigger, S.activeRoom, msg.id);
-  });
-  bubble.appendChild(reactTrigger);
-  
+  msgOf.set(el, msg);
+
   bubble.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     if (selectMode) return;
+    msgFocusBack = { el, id: String(msg.id || ""), btn: null };
     showMsgMenu(e, msg);
   });
 
@@ -2279,11 +2318,122 @@ function makeMsgEl(msg) {
   el.appendChild(time);
 
   el.addEventListener("dblclick", (e) => {
-    if (e.target.closest("a, .msg-file-attach-open, .msg-file-attach-dl-btn, .msg-reply-quote, img, video, button, .msg-react-trigger, .reaction-bubble, .large-media-placeholder")) return;
+    if (e.target.closest("a, .msg-file-attach-open, .msg-file-attach-dl-btn, .msg-reply-quote, img, video, button, .msg-actions, .reaction-bubble, .large-media-placeholder")) return;
     setReply(msg);
   });
 
   return el;
+}
+
+// React, Reply and More (the message's menu), by the bubble of the message the
+// pointer is over or the focus is on, as AI Chat shows its own. One row for
+// the whole chat, moved to that message, so a long room carries no extra
+// buttons for each message. Fixed words and icons only, nothing from the
+// message.
+const msgOf = new WeakMap();
+let msgActionsAt = null;
+// Where the focus goes back to when a picker or menu opened from a message
+// closes: the row button that opened it, or else the message's bubble.
+let msgFocusBack = null;
+const msgActions = (() => {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+  const add = (label, icon, run) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "msg-action-btn";
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    const i = document.createElement("span");
+    i.className = `icon icon-${icon}`;
+    b.appendChild(i);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const el = msgActionsAt;
+      const msg = msgOf.get(el);
+      if (msg) run(b, msg, el);
+    });
+    bar.appendChild(b);
+  };
+  add("React", "smile", (b, msg, el) => {
+    msgFocusBack = { el, id: String(msg.id || ""), btn: b };
+    showReactPicker(b, S.activeRoom, msg.id);
+  });
+  add("Reply", "reply", (b, msg) => setReply(msg));
+  add("More", "dots", (b, msg, el) => {
+    msgFocusBack = { el, id: String(msg.id || ""), btn: b };
+    const r = b.getBoundingClientRect();
+    showMsgMenu({ clientX: r.left, clientY: r.bottom + 4, target: b }, msg);
+  });
+  return bar;
+})();
+
+function showMsgActions(el) {
+  if (el === msgActionsAt && el.contains(msgActions)) return;
+  msgActionsAt = el;
+  el.querySelector(":scope > .msg-bubble")?.appendChild(msgActions);
+}
+
+// The pointer takes the row to the message it is over, unless the keyboard
+// is using the row where it is.
+$("messages")?.addEventListener("mouseover", (e) => {
+  const el = e.target.closest?.(".message");
+  if (!el || !msgOf.has(el)) return;
+  const active = document.activeElement;
+  if (rowStays({ active, row: msgActions, holder: msgActionsAt, byKeyboard: active?.matches?.(":focus-visible") })) return;
+  showMsgActions(el);
+});
+// Tab to a bubble brings the row with it, so the next Tabs are React, Reply
+// and More. Shift+Tab goes back to the bubble, then to the message before.
+$("messages")?.addEventListener("focusin", (e) => {
+  const el = e.target.closest?.(".message");
+  if (el && msgOf.has(el)) showMsgActions(el);
+});
+
+// The focus goes to a message: to the row button given, with the row moved
+// there, or else to its bubble. Found again by its id after a redraw.
+function focusMessage({ el, id, btn }, options) {
+  const at = el?.isConnected ? el
+    : (id ? $("messages")?.querySelector(`.message[data-msg-id="${CSS.escape(id)}"]`) : null);
+  const bubble = at?.querySelector(":scope > .msg-bubble");
+  if (!bubble) return;
+  // The bubble first: the row shows, and so takes the focus, only on a
+  // message that has it or is pointed at.
+  bubble.focus(options);
+  if (btn && !selectMode) {
+    showMsgActions(at);
+    btn.focus(options);
+  }
+}
+
+function focusBackToMsg() {
+  const back = msgFocusBack;
+  msgFocusBack = null;
+  if (back) focusMessage(back);
+}
+
+// The message with the focus, to give the focus back after a redraw.
+function focusedMessage(container) {
+  const active = document.activeElement;
+  const el = active && container.contains(active) ? active.closest(".message") : null;
+  if (!el?.dataset.msgId) return null;
+  return { id: el.dataset.msgId, btn: msgActions.contains(active) ? active : null };
+}
+
+// In a message's picker or menu the arrow keys, Home and End move along it.
+// Tab leaves it as from the button that opened it, on to the next one.
+const shownItems = (popup) => [...popup.querySelectorAll("button")].filter((b) => b.style.display !== "none");
+function popupKeys(e, popup, close) {
+  if (e.key === "Tab") {
+    close();
+    focusBackToMsg();
+    return;
+  }
+  const items = shownItems(popup);
+  const to = stepTo(items.length, items.indexOf(document.activeElement), e.key);
+  if (to < 0) return;
+  e.preventDefault();
+  items[to].focus();
 }
 
 function scrollToMsg(id) {
@@ -2311,8 +2461,10 @@ function showMsgMenu(e, msg) {
   copyLink.style.display = link ? "" : "none";
   copyLink.textContent = link?.email ? "Copy Email Address" : "Copy Link";
   openMenuAt(menu, e.clientX, e.clientY);
+  shownItems(menu)[0]?.focus();
 }
 
+$("msg-menu")?.addEventListener("keydown", (e) => popupKeys(e, $("msg-menu"), () => $("msg-menu").classList.remove("open")));
 $("msg-menu")?.addEventListener("click", (e) => {
   const action = e.target.dataset.action;
   const menu = $("msg-menu");
@@ -2320,6 +2472,8 @@ $("msg-menu")?.addEventListener("click", (e) => {
   const menuRect = menu.getBoundingClientRect();
   menu.classList.remove("open");
   if (!action || !msg) return;
+  // Chosen by keyboard, with no pointer to show anything at.
+  const byKeyboard = e.detail === 0;
   if (action === "react") {
     const anchor = { getBoundingClientRect: () => ({ top: menuRect.top, left: menuRect.left, right: menuRect.right, bottom: menuRect.bottom }) };
     showReactPicker(anchor, S.activeRoom, msg.id);
@@ -2329,7 +2483,10 @@ $("msg-menu")?.addEventListener("click", (e) => {
   if (action === "copy-link" && menu._link) copyText(menu._link);
   if (action === "download") downloadAttachment(msg);
   if (action === "select") startSelecting(msg);
-  if (action === "info") showMsgInfo(e, msg);
+  if (action === "info") showMsgInfo(byKeyboard ? { clientX: menuRect.left, clientY: menuRect.top } : e, msg);
+  // The focus goes back to the message, unless the choice took it on to the
+  // reaction picker or the message box.
+  if (byKeyboard && action !== "react" && action !== "reply") focusBackToMsg();
 });
 
 // Forwarding. Messages are picked in the open room, then sent on to another
@@ -2527,7 +2684,11 @@ function restoreStoredReply(roomKey) {
   setReplyTarget(roomKey, msg ? replyTargetFor(msg) : null);
 }
 
-$("reply-cancel")?.addEventListener("click", () => setReplyTarget(S.activeRoom, null));
+$("reply-cancel")?.addEventListener("click", () => {
+  setReplyTarget(S.activeRoom, null);
+  // The button goes with the bar, so the focus goes on to the message box.
+  $("message-input")?.focus();
+});
 
 function appendSystemMsg(roomKey, text) {
   if (!S.messages[roomKey]) S.messages[roomKey] = [];
@@ -2755,7 +2916,7 @@ function connectGlobalSSE() {
           if (!S.reactionNotified[rk]) S.reactionNotified[rk] = {};
           if (!S.reactionNotified[rk][msg.msgId]) S.reactionNotified[rk][msg.msgId] = new Set();
           const alreadyNotified = S.reactionNotified[rk][msg.msgId].has(msg.sender);
-          if (!alreadyNotified && msg.emoji) {
+          if (!alreadyNotified && msg.emoji && !readAlready(room, msg)) {
             S.reactionNotified[rk][msg.msgId].add(msg.sender);
             if (rk !== S.activeRoom) {
               room.unreadCount = (room.unreadCount || 0) + 1;
@@ -2792,8 +2953,9 @@ function connectGlobalSSE() {
       // the newest one, so a message that comes late leaves the list as it is.
       if (!isSystem && msgText) room.lastMessage = newestLastMessage(room.lastMessage, lastMessageOf(msg));
 
-      // What you wrote on another of your devices is not news to you.
-      if (!isSystem && !isOwnId(msg.sender)) {
+      // What you wrote on another of your devices is not news to you, and
+      // nor is what was read on one already: history that comes after.
+      if (!isSystem && !isOwnId(msg.sender) && !readAlready(room, msg)) {
         if (rk !== S.activeRoom || !chatOnScreen()) {
           room.unreadCount = (room.unreadCount || 0) + 1;
           if (msgText && isMentioned(msgText, rk)) {
@@ -2810,6 +2972,24 @@ function connectGlobalSSE() {
           }
         }
       }
+      renderRoomList();
+      updateTabTitle();
+    } catch {}
+  });
+
+  // Read on another of this person's devices: as far as it says, and what
+  // came after it stays unread. Never more unread than counted here.
+  es.addEventListener("room-read", (ev) => {
+    touch();
+    try {
+      const data = JSON.parse(ev.data);
+      const room = S.rooms[data.roomKey];
+      if (!room) return;
+      room.readUpTo = Math.max(Number(room.readUpTo) || 0, Number(data.readUpTo) || 0);
+      room.lastReadTs = Math.max(Number(room.lastReadTs) || 0, Number(data.lastReadTs) || 0);
+      const count = Math.max(0, Number(data.unreadCount) || 0);
+      room.unreadCount = Math.min(room.unreadCount || 0, count);
+      room.unreadMentions = Math.min(room.unreadMentions || 0, Math.max(0, Number(data.unreadMentions) || 0), room.unreadCount);
       renderRoomList();
       updateTabTitle();
     } catch {}
@@ -2986,8 +3166,7 @@ function connectGlobalSSE() {
       if (peerId === S.profile?.id) {
         chat.getProfile().then((profile) => {
           S.profile = profile;
-          $("sidebar-username").textContent = profile.displayName || profile.username;
-          $("sidebar-avatar").src = avatar(profile.username, 32, profile.avatar);
+          renderOwnProfile();
         }).catch(() => {});
       } else if (!isOwnId(peerId)) {
         // It may be another of this person's devices, proven just now.
@@ -3798,6 +3977,20 @@ function peerPresence(id) {
   return S.idlePeers.has(id) ? "idle" : "online";
 }
 
+// The other person in a direct chat, on whichever of their devices is here:
+// the one the chat is with, or another that proved it is them.
+function dmPresence(room) {
+  let presence = peerPresence(room.dmWith);
+  if (presence !== "online" && room.dmPerson) {
+    for (const id of S.onlinePeers) {
+      if (S.peerProfiles[id]?.person !== room.dmPerson || isOwnId(id)) continue;
+      presence = peerPresence(id);
+      if (presence === "online") break;
+    }
+  }
+  return presence;
+}
+
 const PRESENCE_LABELS = { online: "Online", idle: "Idle", offline: "Offline" };
 
 function renderUserStatus(peerId) {
@@ -3814,24 +4007,34 @@ function refreshPresence(peerId) {
   if ($("discover-search")?.value) renderDiscoverList();
 }
 
-function showUserInfo(senderId, displayName) {
+// A person's profile: picture, name, bio and whether they are here. From a
+// room it also says when they joined it. Your own shows what you saved, as
+// everyone else sees it, with Edit profile in place of Message.
+function showUserInfo(senderId, displayName, { roomKey = S.activeRoom } = {}) {
+  const isSelf = !!senderId && senderId === S.profile?.id;
   const peer = S.peerProfiles[senderId];
-  const name = peer?.username || displayName || senderId;
+  const name = isSelf
+    ? (S.profile.displayName || S.profile.username)
+    : (peer?.username || displayName || senderId);
   _uiCurrentPeerId = senderId;
   _uiCurrentPeerName = name;
 
-  $("ui-avatar").src = avatar(name, 64, peer?.avatar || null);
+  $("ui-avatar").src = isSelf
+    ? avatar(S.profile.username, 64, S.profile.avatar)
+    : avatar(name, 64, peer?.avatar || null);
   $("ui-name").textContent = name;
-  $("ui-bio").textContent = peer?.bio || "";
+  $("ui-bio").textContent = (isSelf ? S.profile.bio : peer?.bio) || "";
 
   renderUserStatus(senderId);
 
-  const room = S.rooms[S.activeRoom];
+  const room = roomKey ? S.rooms[roomKey] : null;
   const member = room?.members?.[senderId];
   $("ui-joined").textContent = member?.joinedAt ? `Joined ${formatDate(member.joinedAt)}` : "";
 
-  const isSelf = senderId === S.profile?.id;
   const blocked = isPeerBlocked(senderId);
+
+  const editBtn = $("ui-edit-btn");
+  if (editBtn) editBtn.style.display = isSelf ? "" : "none";
 
   const msgBtn = $("ui-message-btn");
   if (msgBtn) {
@@ -3969,6 +4172,16 @@ function chatWithPersonOf(peerId, peerName) {
   return chatWithPerson(chats, peerId, peerName)?.room || null;
 }
 
+// Your chat with the person this device proved it is, on any of their
+// devices. The device is asked into it (join-dm) rather than sent a request.
+function chatWithProvedPerson(peerId, peerKey = "") {
+  const profile = S.peerProfiles[peerId];
+  const person = profile?.person;
+  if (!person || isOwnId(peerId) || (peerKey && profile.fullKey !== peerKey)) return null;
+  return Object.values(S.rooms).find((room) => room.isDM && room.dmPerson === person &&
+    !room.pendingAcceptance && !room.rejected && !room.blockedByPeer && !room.leftByPeer) || null;
+}
+
 // peerKey is the whole key a link names. The request then goes to that key
 // alone; a member picked from a list has only the peer id to go by.
 async function openDM(peerId, peerUsername, peerKey = "") {
@@ -3977,11 +4190,17 @@ async function openDM(peerId, peerUsername, peerKey = "") {
   try {
     // A link names one device. Picked from a list, it may be another device of
     // someone you already talk to.
-    const existing = directRoomWith(peerId, peerKey) ||
+    const direct = directRoomWith(peerId, peerKey);
+    const proved = direct ? null : chatWithProvedPerson(peerId, peerKey);
+    const existing = direct || proved ||
       (peerKey ? null : isOwnId(peerId) ? chatWithYourself(peerId) : chatWithPersonOf(peerId, peerUsername));
     closeAllModals();
     if (existing && !existing.blockedByPeer && !existing.rejected) {
       await openRoom(existing.roomKey);
+      if (proved) {
+        chat.joinDM({ toId: peerId, toKey: peerKey, toUsername: peerUsername })
+          .catch((err) => console.error("[chat] DM error:", err));
+      }
       return;
     }
     // A room they blocked or declined goes back through join-dm, which clears
@@ -4066,13 +4285,16 @@ async function acceptDM(roomKey) {
   if (acceptingDMs.has(roomKey)) return;
   acceptingDMs.add(roomKey);
   renderRequestsList();
+  // The chat it shows in, which may be one already open with the same person.
+  let shown = roomKey;
   try {
     const result = await chat.acceptDM({ roomKey });
     if (result.roomKey) {
-      delete S.pendingDMs?.[result.roomKey];
+      shown = result.roomKey;
+      delete S.pendingDMs?.[roomKey];
       await loadRooms();
       renderRoomList();
-      if (!Object.keys(S.pendingDMs || {}).length && S.rooms[result.roomKey]) await openRoom(result.roomKey);
+      if (!Object.keys(S.pendingDMs || {}).length && S.rooms[shown]) await openRoom(shown);
     }
   } catch (err) {
     alert("Error: " + err.message);
@@ -4081,7 +4303,7 @@ async function acceptDM(roomKey) {
   }
   renderRequestsButton();
   renderRequestsList();
-  if (!Object.keys(S.pendingDMs || {}).length && S.rooms[roomKey]) $("requests-modal")?.classList.remove("open");
+  if (!Object.keys(S.pendingDMs || {}).length && S.rooms[shown]) $("requests-modal")?.classList.remove("open");
 }
 
 async function rejectDM(roomKey) {
@@ -4097,6 +4319,11 @@ async function rejectDM(roomKey) {
 
 $("ui-message-btn")?.addEventListener("click", () => {
   if (_uiCurrentPeerId) openDM(_uiCurrentPeerId, _uiCurrentPeerName);
+});
+
+$("ui-edit-btn")?.addEventListener("click", () => {
+  closeAllModals();
+  openSettings();
 });
 
 $("ui-block-btn")?.addEventListener("click", () => {
@@ -4306,7 +4533,7 @@ $("requests-btn")?.addEventListener("click", () => {
 $("requests-close")?.addEventListener("click", () => closeAllModals());
 
 
-$("settings-btn")?.addEventListener("click", () => {
+function openSettings() {
   $("set-username").value = S.profile?.username || "";
   // The label is fixed to this device. The name is shared with the person's
   // other devices and can be changed on any of them.
@@ -4321,7 +4548,8 @@ $("settings-btn")?.addEventListener("click", () => {
   pendingAvatar = null;
   renderBlockedList();
   openModal("settings-modal");
-});
+}
+$("settings-btn")?.addEventListener("click", openSettings);
 
 $("settings-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -4373,8 +4601,7 @@ $("settings-form")?.addEventListener("submit", async (e) => {
       }
     }
     cleanupStaleSelfEntries();
-    $("sidebar-avatar").src = avatar(username, 32, profile.avatar);
-    $("sidebar-username").textContent = profile.displayName || username;
+    renderOwnProfile();
     pendingAvatar = null;
     closeAllModals();
   } catch (err) { alert(err.message); }
@@ -4487,12 +4714,21 @@ $("message-search")?.addEventListener("input", () => {
   if (S.activeRoom) renderMessages(S.activeRoom);
 });
 
-// Escape closes what is on top first: the picture viewer, then a window, then
-// picking, the search in the chat and the emoji panel. In the chat list's
-// search box it clears the search.
+// Escape closes what is on top first: a message's picker or menu, the picture
+// viewer, then a window, then picking, the search in the chat and the emoji
+// panel. In the chat list's search box it clears the search.
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    $("msg-menu")?.classList.remove("open");
+    // A message's reaction picker or menu closes first, and the focus goes
+    // back to the message it was opened from.
+    const msgMenu = $("msg-menu");
+    if (_activeReactPicker || msgMenu?.classList.contains("open")) {
+      closeReactPicker();
+      msgMenu?.classList.remove("open");
+      focusBackToMsg();
+      e.preventDefault();
+      return;
+    }
     const mv = $("media-viewer");
     if (mv?.classList.contains("open")) {
       mv.classList.remove("open");
@@ -4509,6 +4745,11 @@ document.addEventListener("keydown", (e) => {
     if (document.activeElement === roomSearch && roomSearch.value) {
       roomSearch.value = "";
       scheduleHomeSearch();
+      e.preventDefault();
+      return;
+    }
+    if ($("app")?.classList.contains("chats-open")) {
+      showChats(false);
       e.preventDefault();
       return;
     }
@@ -4554,6 +4795,22 @@ document.addEventListener("click", (ev) => {
   if (a.hasAttribute("download") || hrefLower.startsWith("blob:") || hrefLower.startsWith("data:")) return;
   ev.preventDefault();
   window.open(a.href);
+});
+
+// On a narrow window the chats step aside for the conversation (styles.css),
+// and Chats by the room's name shows them over it, as in AI Chat. They go
+// again once a chat is picked, on a click beside them, or on Escape.
+function showChats(on) {
+  $("app")?.classList.toggle("chats-open", on);
+  $("chats-btn")?.setAttribute("aria-expanded", String(on));
+}
+$("chats-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  showChats(!$("app")?.classList.contains("chats-open"));
+});
+$("chats-shade")?.addEventListener("click", () => showChats(false));
+$("room-list")?.addEventListener("click", (e) => {
+  if (e.target.closest(".room-item") && !e.target.closest(".room-dots")) showChats(false);
 });
 
 $("attach-btn")?.addEventListener("click", () => $("file-input")?.click());
@@ -4674,8 +4931,25 @@ async function uploadAndSendFile(file, roomKey = S.activeRoom, { forwarded = fal
 
 const msgArea = $("messages");
 if (msgArea) {
-  new MutationObserver(() => hydrateEncryptedMedia(msgArea)).observe(msgArea, { childList: true, subtree: true });
+  // The row of message buttons going from message to message brings nothing
+  // new to look at.
+  new MutationObserver((records) => {
+    if (records.every((r) => [...r.addedNodes].every((n) => n === msgActions))) return;
+    hydrateEncryptedMedia(msgArea);
+  }).observe(msgArea, { childList: true, subtree: true });
   msgArea.addEventListener("keydown", (e) => {
+    // Picking messages to forward: Enter or Space anywhere on a message picks
+    // it or drops it, as a click does, and opens nothing in it: a file's
+    // download or a link waits until picking ends.
+    if (selectMode && (e.key === "Enter" || e.key === " ")) {
+      const el = e.target.closest?.(".message");
+      const msg = el && msgOf.get(el);
+      if (msg) {
+        e.preventDefault();
+        toggleSelectedMsg(msg, el);
+      }
+      return;
+    }
     const dlBtn = e.target.closest(".msg-file-attach-dl-btn");
     if (dlBtn && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
@@ -4886,6 +5160,94 @@ if (messagesContainer && scrollBtn) {
     stickToBottom(messagesContainer, { smooth: true });
     scrollBtn.style.display = "none";
   });
+}
+
+// The message box grows with a reply being written or more lines, and takes
+// that height from the messages. Whoever was reading the newest message keeps
+// it in view above the box.
+const chatFoot = document.querySelector(".chat-foot");
+if (messagesContainer && chatFoot && typeof ResizeObserver === "function") {
+  let footHeight = chatFoot.offsetHeight;
+  new ResizeObserver(() => {
+    const height = chatFoot.offsetHeight;
+    const grew = height - footHeight;
+    footHeight = height;
+    if (grew <= 0) return;
+    const { scrollTop, scrollHeight, clientHeight } = messagesContainer;
+    if (scrollHeight - scrollTop - clientHeight - grew < 48) messagesContainer.scrollTop += grew;
+  }).observe(chatFoot);
+}
+
+// The bar between the chats and the conversation (lib/chat-list-width.js).
+// A drag or an arrow key moves it, a double click or Enter puts it back, and
+// the width is kept on this computer. Whoever was reading the newest message
+// keeps it in view while the conversation gets wider or narrower.
+const chatList = $("sidebar");
+const chatListBar = $("chat-list-resizer");
+if (chatList && chatListBar) {
+  const pageWidth = () => document.documentElement.clientWidth || window.innerWidth || 0;
+  const listWidth = () => Math.round(chatList.getBoundingClientRect().width);
+  const showValue = () => {
+    chatListBar.setAttribute("aria-valuemin", String(MIN_WIDTH));
+    chatListBar.setAttribute("aria-valuemax", String(maxWidth(pageWidth())));
+    const now = listWidth();
+    if (now > 0) chatListBar.setAttribute("aria-valuenow", String(now));
+  };
+  const setWidth = (width) => {
+    const box = messagesContainer;
+    const atNewest = !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+    if (width == null) chatList.style.removeProperty("--chat-list-width");
+    else chatList.style.setProperty("--chat-list-width", `${clampWidth(width, pageWidth())}px`);
+    if (atNewest) box.scrollTop = box.scrollHeight;
+    showValue();
+  };
+  const kept = readWidth(localStorage);
+  if (kept != null) chatList.style.setProperty("--chat-list-width", `${kept}px`);
+
+  let drag = null;
+  let frame = 0;
+  chatListBar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    // Whatever had the keys keeps them: a message being written goes on.
+    e.preventDefault();
+    drag = { pointerId: e.pointerId, startX: e.clientX, startWidth: listWidth(), x: e.clientX };
+    chatListBar.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing-chat-list");
+  });
+  chatListBar.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.x = e.clientX;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (drag) setWidth(drag.startWidth + drag.x - drag.startX);
+    });
+  });
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const moved = drag.x !== drag.startX;
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    if (moved) setWidth(drag.startWidth + drag.x - drag.startX);
+    drag = null;
+    document.body.classList.remove("resizing-chat-list");
+    if (moved) saveWidth(localStorage, listWidth());
+  };
+  chatListBar.addEventListener("pointerup", endDrag);
+  chatListBar.addEventListener("pointercancel", endDrag);
+  chatListBar.addEventListener("lostpointercapture", endDrag);
+  chatListBar.addEventListener("dblclick", () => {
+    setWidth(null);
+    saveWidth(localStorage, null);
+  });
+  chatListBar.addEventListener("keydown", (e) => {
+    const next = widthForKey(e.key, listWidth(), pageWidth(), { shift: e.shiftKey });
+    if (next === undefined) return;
+    e.preventDefault();
+    setWidth(next);
+    saveWidth(localStorage, next == null ? null : listWidth());
+  });
+  chatListBar.addEventListener("focus", showValue);
+  window.addEventListener("resize", showValue);
 }
 
 init();

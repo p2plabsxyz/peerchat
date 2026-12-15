@@ -64,8 +64,10 @@ describe("message requests", () => {
     assert.match(accept, /acceptingDMs\.add\(roomKey\);\s*renderRequestsList\(\);/);
     assert.match(accept, /finally \{\s*acceptingDMs\.delete\(roomKey\);/);
     // With nobody else waiting the conversation opens, and the window closes
-    // once it has.
-    assert.match(accept, /if \(!Object\.keys\(S\.pendingDMs \|\| \{\}\)\.length && S\.rooms\[result\.roomKey\]\) await openRoom\(result\.roomKey\);/);
+    // once it has. It opens where it shows, which may be a chat already open
+    // with the same person.
+    assert.match(accept, /shown = result\.roomKey;/);
+    assert.match(accept, /if \(!Object\.keys\(S\.pendingDMs \|\| \{\}\)\.length && S\.rooms\[shown\]\) await openRoom\(shown\);/);
     assert.ok(accept.indexOf("await openRoom(") < accept.indexOf('$("requests-modal")?.classList.remove("open")'));
 
     const list = app.slice(app.indexOf("function renderRequestsList()"), app.indexOf("async function blockRequest("));
