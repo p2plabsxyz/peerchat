@@ -285,6 +285,7 @@ html, body {
 }
 .room-item .room-time {
   font-size: 0.68rem; line-height: 13px; min-height: 13px; color: var(--muted);
+  transition: padding-right 0.16s ease;
 }
 .room-item .room-state {
   display: flex; align-items: center; gap: 4px; min-height: 18px;
@@ -299,17 +300,24 @@ html, body {
 /* Mentions and messages have bubbles of their own, "1 @" then "2". A muted
    room greys its count, as most apps do, and still shows a mention. */
 .badge.badge-muted { background: var(--muted); color: var(--surface-mix); }
-/* A chat's options, over its time while the row is pointed at. */
+/* A chat's options, right of its time while the row is pointed at. The time
+   slides left to make room, and its line grows rather than the time running
+   into the chat's name. Out of reach, and out of the tab order, otherwise. */
 .room-item .room-dots {
   all: unset; box-sizing: border-box; cursor: pointer;
-  position: absolute; top: 5px; right: 4px;
-  display: none; align-items: center; justify-content: center;
-  width: 22px; height: 20px; border-radius: 6px; color: var(--muted);
+  position: absolute; top: 5px; right: 6px;
+  display: flex; align-items: center; justify-content: center;
+  width: 18px; height: 20px; border-radius: 6px; color: var(--muted);
+  opacity: 0; visibility: hidden;
+  transition: opacity 0.16s ease, visibility 0.16s;
 }
-.room-item:hover .room-dots { display: flex; }
-.room-item:hover .room-time { visibility: hidden; }
+.room-item:hover .room-dots { opacity: 1; visibility: visible; }
+.room-item:hover .room-time { padding-right: 18px; }
 .room-item .room-dots:hover { background: var(--hover); color: var(--text); }
 .room-item .room-dots .icon { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .room-item .room-time, .room-item .room-dots { transition: none; }
+}
 
 .room-item .room-icon {
   /* Centred on the line under the time, beside the unread count. */

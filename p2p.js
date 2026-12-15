@@ -142,6 +142,10 @@ import { checkPersonProof, makePersonProof, personKey } from "./lib/person-proof
 import { mergedDirectChats } from "./lib/person-chat.js";
 import { checkRoomProof, roomProof } from "./lib/room-proof.js";
 import { mentionsPerson, personName } from "./lib/mentions.js";
+import {
+  LINK_READ_TYPE, MAX_READ_FRAMES_PER_WINDOW, READ_SEND_DELAY_MS,
+  laterRead, newestIn, readAlready, readFrames, readTime, takeReadFrame,
+} from "./lib/read-sync.js";
 import { PEER_PRESENCE_GRACE_MS } from "./lib/presence.js";
 import {
   checkSignedRemovals,
@@ -254,6 +258,11 @@ const rateCounters = new Map();
 const decryptedMessageCache = new Map();
 const chatTransports = new WeakMap();
 const pendingPeers = new WeakMap();
+// Chats read here or on another of this person's devices since their devices
+// were last told, each with the connection it came from, which is not told
+// again. See readChanged.
+const readsDue = new Map();
+let readsTimer = null;
 
 let peers = [];
 // Away from PeerSky: the screen locked, the computer asleep or idle, or another
@@ -1481,6 +1490,8 @@ function adoptMove(fromKey, hop) {
       isPinned: !!from.isPinned, isMuted: !!from.isMuted,
       unreadCount: from.unreadCount || 0, unreadMentions: from.unreadMentions || 0,
       lastReadTs: from.lastReadTs || 0,
+      readUpTo: readTime(from.readUpTo),
+      newestAt: readTime(from.newestAt),
       lastMessage: from.lastMessage || null,
       members,
       moderation: from.moderation ? { ...from.moderation } : { ...DEFAULT_ROOM_MODERATION },
@@ -1764,6 +1775,7 @@ function roomUpdatePayload(roomKey) {
     isMuted: !!room.isMuted,
     unreadCount: room.unreadCount || 0,
     unreadMentions: room.unreadMentions || 0,
+    readUpTo: readTime(room.readUpTo),
     lastMessage: room.lastMessage || null,
     moderation: room.moderation || null,
   };
@@ -3359,14 +3371,25 @@ async function setUpFeed(sdk, roomKey) {
           });
         }
 
+        // The newest message or reaction the chat has, by its own time, which
+        // the preview holds back to the clock: a chat read is read as far as
+        // this, a sender's clock a little ahead or not.
+        const said = !isSystem && (isReaction ? !!msg.emoji : !!msgText) && !!msg.sender && !isPeerBlocked(msg.sender);
+        if (said) room.newestAt = laterRead(room.newestAt, msg.timestamp);
+
         // A chat on screen is read as it arrives, as far as the message's own
-        // time, which a sender's clock can put a little ahead of ours.
+        // time, which a sender's clock can put a little ahead of ours. So it
+        // is on the person's other devices.
         if (!isSystem && shown === activeRoom) {
           const at = Math.min(Number(msg.timestamp) || 0, Date.now() + 10 * 60_000);
           room.lastReadTs = Math.max(room.lastReadTs || 0, Date.now(), at);
+          if (said) readTo(shown, room.newestAt);
         }
+        // Read already, on another of the person's devices: history that comes
+        // after it said so.
+        const wasRead = readAlready(msg.timestamp, room.readUpTo);
         // What you wrote on another of your devices is not news to you.
-        if (!isSystem && !isReaction && shown !== activeRoom && !isOwnSender(msg.sender)) {
+        if (!isSystem && !isReaction && shown !== activeRoom && !isOwnSender(msg.sender) && !wasRead) {
           room.unreadCount = (room.unreadCount || 0) + 1;
           const uname = savedData.profile?.username;
           const names = Object.values(room.members || {}).map((member) => member?.username);
@@ -3374,7 +3397,7 @@ async function setUpFeed(sdk, roomKey) {
             room.unreadMentions = (room.unreadMentions || 0) + 1;
           }
         }
-        if (isReaction && shown !== activeRoom && !isOwnSender(msg.sender)) {
+        if (isReaction && shown !== activeRoom && !isOwnSender(msg.sender) && !wasRead) {
           room.unreadCount = (room.unreadCount || 0) + 1;
         }
         emitRoomUpdate(shown);
@@ -3604,6 +3627,141 @@ function offerRoomToSiblings(roomKey) {
   for (const peer of peers) {
     if (peer.sibling && !peer.conn.destroyed) sendRoomsToSibling(peer.conn, [entry]);
   }
+}
+
+// A chat read here as far as a message's time: kept, and told to the person's
+// other devices.
+function readTo(roomKey, at) {
+  const room = savedData.rooms[roomKey];
+  if (!room) return;
+  const next = laterRead(room.readUpTo, at);
+  if (next === readTime(room.readUpTo)) return;
+  room.readUpTo = next;
+  debouncePersist();
+  readChanged(roomKey);
+}
+
+// How far a chat is read goes to the person's other devices that are online,
+// a moment later and many chats at once, but not back to the one it came
+// from. The rest hear it when they next connect (sendReads).
+function readChanged(roomKey, from = null) {
+  const source = readsDue.has(roomKey) && readsDue.get(roomKey) !== from ? null : from;
+  readsDue.set(roomKey, source);
+  if (readsTimer) return;
+  readsTimer = setTimeout(() => {
+    readsTimer = null;
+    sendDueReads();
+  }, READ_SEND_DELAY_MS);
+  readsTimer.unref?.();
+}
+
+function sendDueReads() {
+  const due = [...readsDue];
+  readsDue.clear();
+  for (const peer of peers) {
+    if (!peer.sibling || peer.conn.destroyed) continue;
+    sendReads(peer.conn, due.filter(([, from]) => from !== peer.conn).map(([rk]) => rk));
+  }
+}
+
+// How far each of these chats is read, to one of the person's devices. A chat
+// that moved or shows in another goes as that one.
+function sendReads(conn, roomKeys) {
+  if (!siblingFor(conn) || !savedData.link) return;
+  const reads = [];
+  for (const rk of roomKeys) {
+    const room = savedData.rooms[rk];
+    if (!room || !isValidRoomKey(rk) || room.movedTo || room.mergedInto || !readTime(room.readUpTo)) continue;
+    reads.push([wireTopic(rk), room.readUpTo]);
+  }
+  for (const frame of readFrames(reads)) {
+    try { writeToConnection(conn, JSON.stringify(frame) + "\n"); } catch {}
+  }
+}
+
+function consumeReadRate(peer) {
+  const now = Date.now();
+  if (!peer.readRate || now >= peer.readRate.resetsAt) {
+    peer.readRate = { count: 1, resetsAt: now + RATE_WINDOW_MS };
+    return true;
+  }
+  if (peer.readRate.count >= MAX_READ_FRAMES_PER_WINDOW) return false;
+  peer.readRate.count += 1;
+  return true;
+}
+
+// Chats read as far as these times on another of the person's devices are read
+// here as far, and what came after stays unread. A chat this device does not
+// have is skipped, and nothing ever becomes unread from this. The page hears
+// it as room-read.
+async function takeSiblingReads(conn, reads) {
+  let changed = false;
+  for (const [topic, at] of reads) {
+    const roomKey = discoveryKeys.get(topic);
+    if (!roomKey || !savedData.rooms[roomKey]) continue;
+    const shown = finalRoomKey(roomKey);
+    const room = savedData.rooms[shown];
+    if (!room || at <= readTime(room.readUpTo)) continue;
+    room.readUpTo = at;
+    // The New Messages line goes after what was read there, and no later
+    // than now.
+    room.lastReadTs = Math.max(room.lastReadTs || 0, Math.min(at, Date.now()));
+    changed = true;
+    readChanged(shown, conn);
+    if (shown !== activeRoom && room.unreadCount > 0) {
+      const counted = room.unreadCount;
+      const newest = newestIn(room);
+      const left = newest && newest <= at ? { count: 0, mentions: 0 } : await unreadAfter(shown, at);
+      // Whatever came in while this was counted counts as well.
+      const since = Math.max(0, (room.unreadCount || 0) - counted);
+      room.unreadCount = Math.min(room.unreadCount || 0, left.count + since);
+      room.unreadMentions = Math.min(room.unreadMentions || 0, left.mentions + since, room.unreadCount);
+    }
+    broadcastGlobal("room-read", {
+      roomKey: shown,
+      readUpTo: room.readUpTo,
+      lastReadTs: room.lastReadTs,
+      unreadCount: room.unreadCount || 0,
+      unreadMentions: room.unreadMentions || 0,
+    });
+  }
+  if (changed) debouncePersist();
+}
+
+// Entries read back from the end of each of a chat's logs, at most, when
+// counting what is still unread in it. More than any chat has unread.
+const MAX_UNREAD_SCAN = 1000;
+
+// What a chat holds from after `at` that counts as unread, as a message coming
+// in counts: messages and reactions from other people, not from someone
+// blocked.
+async function unreadAfter(shown, at) {
+  const room = savedData.rooms[shown];
+  const uname = savedData.profile?.username;
+  const names = Object.values(room?.members || {}).map((member) => member?.username);
+  let count = 0;
+  let mentions = 0;
+  for (const key of [...roomsBefore(shown), ...mergedRooms(shown), shown]) {
+    const feed = roomFeeds[key];
+    if (!feed) continue;
+    for (let i = feed.length - 1; i >= Math.max(0, feed.length - MAX_UNREAD_SCAN); i--) {
+      let entry;
+      try { entry = await feed.get(i); } catch { continue; }
+      if (!entry || entry.type === "system" || !(Number(entry.ts) > at)) continue;
+      if (!entry.sender || isOwnSender(entry.sender) || isPeerBlocked(entry.sender)) continue;
+      if (entry.type === "reaction") {
+        if (entry.emoji) count += 1;
+        continue;
+      }
+      count += 1;
+      if (!uname) continue;
+      try {
+        const text = feedEntryToMsg(entry, key).message;
+        if (typeof text === "string" && mentionsPerson(text, names, [uname, myName()])) mentions += 1;
+      } catch {}
+    }
+  }
+  return { count, mentions };
 }
 
 async function takeSiblingRooms(list) {
@@ -3999,8 +4157,10 @@ export function initChat(sdk, options = {}) {
               rememberDeviceLabel(msg.device);
               takeSiblingProfile(msg.link, msg.avatar || null);
               if (first) {
-                // Every room this device is in, once per connection.
+                // Every room this device is in, once per connection, and how
+                // far each is read.
                 sendRoomsToSibling(conn, sharedRoomEntries());
+                sendReads(conn, Object.keys(savedData.rooms));
                 // And a chat it asked for before it had proved itself here.
                 for (const [rk, pending] of Object.entries(savedData.pendingDMs || {})) {
                   if (pending?.fromKey === fullId) acceptSiblingDM(rk);
@@ -4256,6 +4416,18 @@ export function initChat(sdk, options = {}) {
             if (siblingFor(conn) && savedData.link && Array.isArray(msg.rooms)) {
               takeSiblingRooms(msg.rooms).catch((error) => {
                 console.error(`[chat] Rooms from your other device: ${error.message}`);
+              });
+            }
+            continue;
+          }
+
+          // What another of this person's devices has read. Only from one that
+          // proved it is theirs on this connection, on a budget of its own.
+          if (msg.type === LINK_READ_TYPE) {
+            const sibling = siblingFor(conn);
+            if (sibling && savedData.link && consumeReadRate(sibling)) {
+              takeSiblingReads(conn, takeReadFrame(msg)).catch((error) => {
+                console.error(`[chat] What your other device read: ${error.message}`);
               });
             }
             continue;
@@ -5411,6 +5583,9 @@ export async function handleChatRequest(req, sdk) {
           room.unreadCount = 0;
           room.unreadMentions = 0;
           room.lastReadTs = Date.now();
+          // Read up to its newest message, here and on the person's other
+          // devices.
+          readTo(roomKey, newestIn(room));
           persistData();
         }
         return respond(200, { ok: true });
@@ -5524,6 +5699,7 @@ export async function handleChatRequest(req, sdk) {
             unreadCount: r.unreadCount || 0,
             unreadMentions: r.unreadMentions || 0,
             lastReadTs: r.lastReadTs || 0,
+            readUpTo: readTime(r.readUpTo),
             members: r.members || {},
             moderation: r.moderation || null,
           });

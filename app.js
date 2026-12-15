@@ -1166,6 +1166,15 @@ async function saveDrafts() {
 function isImageFile(name) { return /\.(jpg|jpeg|png|gif|webp|svg|avif|heic|heif)$/i.test(name); }
 function isVideoFile(name) { return /\.(mp4|webm|mov|ogg|m4v|mkv|avi|3gp)$/i.test(name); }
 
+// Read already on one of this person's devices, as far as the chat says: a
+// message from before that time is not news, though it comes now.
+function readAlready(room, msg) {
+  const upTo = Number(room?.readUpTo) || 0;
+  // Not one still ahead of this computer's clock: it came from a clock running
+  // ahead, and what others send meanwhile is new (lib/read-sync.js).
+  return upTo > 0 && upTo <= Date.now() && Number(msg?.timestamp) <= upTo;
+}
+
 function updateTabTitle() {
   let total = 0;
   for (const r of Object.values(S.rooms)) total += (r.unreadCount || 0);
@@ -2907,7 +2916,7 @@ function connectGlobalSSE() {
           if (!S.reactionNotified[rk]) S.reactionNotified[rk] = {};
           if (!S.reactionNotified[rk][msg.msgId]) S.reactionNotified[rk][msg.msgId] = new Set();
           const alreadyNotified = S.reactionNotified[rk][msg.msgId].has(msg.sender);
-          if (!alreadyNotified && msg.emoji) {
+          if (!alreadyNotified && msg.emoji && !readAlready(room, msg)) {
             S.reactionNotified[rk][msg.msgId].add(msg.sender);
             if (rk !== S.activeRoom) {
               room.unreadCount = (room.unreadCount || 0) + 1;
@@ -2944,8 +2953,9 @@ function connectGlobalSSE() {
       // the newest one, so a message that comes late leaves the list as it is.
       if (!isSystem && msgText) room.lastMessage = newestLastMessage(room.lastMessage, lastMessageOf(msg));
 
-      // What you wrote on another of your devices is not news to you.
-      if (!isSystem && !isOwnId(msg.sender)) {
+      // What you wrote on another of your devices is not news to you, and
+      // nor is what was read on one already: history that comes after.
+      if (!isSystem && !isOwnId(msg.sender) && !readAlready(room, msg)) {
         if (rk !== S.activeRoom || !chatOnScreen()) {
           room.unreadCount = (room.unreadCount || 0) + 1;
           if (msgText && isMentioned(msgText, rk)) {
@@ -2962,6 +2972,24 @@ function connectGlobalSSE() {
           }
         }
       }
+      renderRoomList();
+      updateTabTitle();
+    } catch {}
+  });
+
+  // Read on another of this person's devices: as far as it says, and what
+  // came after it stays unread. Never more unread than counted here.
+  es.addEventListener("room-read", (ev) => {
+    touch();
+    try {
+      const data = JSON.parse(ev.data);
+      const room = S.rooms[data.roomKey];
+      if (!room) return;
+      room.readUpTo = Math.max(Number(room.readUpTo) || 0, Number(data.readUpTo) || 0);
+      room.lastReadTs = Math.max(Number(room.lastReadTs) || 0, Number(data.lastReadTs) || 0);
+      const count = Math.max(0, Number(data.unreadCount) || 0);
+      room.unreadCount = Math.min(room.unreadCount || 0, count);
+      room.unreadMentions = Math.min(room.unreadMentions || 0, Math.max(0, Number(data.unreadMentions) || 0), room.unreadCount);
       renderRoomList();
       updateTabTitle();
     } catch {}

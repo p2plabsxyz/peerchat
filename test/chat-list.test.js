@@ -179,6 +179,20 @@ describe("the top of the chat list", () => {
     assert.match(css, /\.room-item\.active \{ background: var\(--selected\); \}/);
   });
 
+  // The options button covered the time. The time slides left now and the
+  // button shows right of it, on the time's own line.
+  it("a row pointed at slides its time left and shows its options beside it", () => {
+    assert.doesNotMatch(css, /\.room-item:hover \.room-time \{[^}]*visibility/);
+    assert.match(css, /\.room-item \.room-time \{[^}]*transition: padding-right 0\.16s ease;/);
+    assert.match(css, /\.room-item:hover \.room-time \{ padding-right: 18px; \}/);
+    // As wide as the room the time makes, at the row's right edge.
+    assert.match(css, /\.room-item \.room-dots \{[^}]*right: 6px;[^}]*width: 18px;/);
+    // Hidden, it is out of reach and out of the tab order, as before.
+    assert.match(css, /\.room-item \.room-dots \{[^}]*opacity: 0; visibility: hidden;/);
+    assert.match(css, /\.room-item:hover \.room-dots \{ opacity: 1; visibility: visible; \}/);
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s+\.room-item \.room-time, \.room-item \.room-dots \{ transition: none; \}/);
+  });
+
   it("the conversation runs in from the sides by 1rem, not a narrow column", () => {
     assert.match(css, /--chat-column: 1400px;/);
     assert.match(css, /#messages, #message-form, \.select-bar, \.chat-message-search-panel \{\s+padding-inline: max\(1rem, calc\(\(100% - var\(--chat-column\)\) \/ 2\)\);/);
