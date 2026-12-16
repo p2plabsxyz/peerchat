@@ -29,6 +29,8 @@ const GROUP = "d1".repeat(32);
 const DM = "d2".repeat(32);
 // A group whose creator turned the adult link check off.
 const OPEN = "d3".repeat(32);
+// A group whose creator turned every filter off.
+const FREE = "d4".repeat(32);
 // A group whose keys rotate, which keeps a file's name inside the sealed body.
 const SEALED = makeRotatingRoomKey();
 const CAROL = SecretStream.keyPair(Buffer.alloc(32, 9));
@@ -36,6 +38,8 @@ const full = (keyPair) => keyPair.publicKey.toString("hex");
 const short = (keyPair) => full(keyPair).slice(0, 8);
 
 const TEXT = "kys, you ass. see pornhub.com";
+const CHILD_TEXT = "14 yo nude";
+const FILTERS_OFF = { abuseFilter: false, nsfwFilter: false, spamRateLimit: 10, adultDomainFilter: false };
 const DIRECT = { abuseFilter: true, nsfwFilter: true, spamRateLimit: 10, directMessage: true };
 
 describe("filters in a direct message", () => {
@@ -66,6 +70,15 @@ describe("filters in a direct message", () => {
     assert.equal(checkContent("see pornhub.com", open).flagged, false);
     assert.equal(checkContent("kys", open).flagged, true);
     assert.equal(checkContent("you ass", open).flagged, true);
+  });
+
+  it("leave child safety out of a direct message, and keep it in every group", () => {
+    assert.deepEqual(checkContent(CHILD_TEXT, DIRECT), { flagged: false, reason: "" });
+    assert.deepEqual(checkContent(CHILD_TEXT, null), { flagged: true, reason: "child safety" });
+    assert.deepEqual(checkContent(CHILD_TEXT, FILTERS_OFF), { flagged: true, reason: "child safety" });
+    const result = checkMessage("0c0c0c0c", FREE, CHILD_TEXT, 1500, { roomModeration: FILTERS_OFF });
+    assert.equal(result.allowed, false);
+    assert.equal(result.reason, "child safety");
   });
 
   it("still count spam", () => {
@@ -133,6 +146,7 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
         [DM]: room(DM, "carol", { isHost: false, isDM: true, dmWith: short(CAROL), dmWithKey: full(CAROL), pendingAcceptance: false }),
         [SEALED]: room(SEALED, "Night shift", { chain: newKeyChain() }),
         [OPEN]: room(OPEN, "Open mic", { moderation: { abuseFilter: true, nsfwFilter: true, spamRateLimit: 10, adultDomainFilter: false } }),
+        [FREE]: room(FREE, "Anything goes", { moderation: FILTERS_OFF }),
       },
     }));
     initChat(sdk, { storagePath: path.join(dir, "chat.json") });
@@ -144,7 +158,7 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
 
     const pair = await securePair({ clientKeyPair: CAROL });
     carol = { pair, frames: [], transport: null };
-    swarm.emit("connection", pair.serverStream, { topics: [deriveTopic(GROUP), deriveTopic(DM), deriveTopic(SEALED), deriveTopic(OPEN)] });
+    swarm.emit("connection", pair.serverStream, { topics: [deriveTopic(GROUP), deriveTopic(DM), deriveTopic(SEALED), deriveTopic(OPEN), deriveTopic(FREE)] });
     let buffer = "";
     await new Promise((opened) => {
       carol.transport = attachChatTransport(pair.clientStream, (raw) => {
@@ -156,10 +170,11 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
     });
     carol.send = (frame) => carol.transport.send(typeof frame === "string" ? frame : JSON.stringify(frame) + "\n");
     for (let i = 0; i < 100 && !carol.frames.some((f) => f.type === "topics"); i++) await sleep(50);
-    carol.send(topicsFrame(pair.clientStream, [GROUP, DM, SEALED, OPEN]));
+    carol.send(topicsFrame(pair.clientStream, [GROUP, DM, SEALED, OPEN, FREE]));
     for (let i = 0; i < 100 && carol.frames.filter((f) => f.type === "room-meta").length < 2; i++) await sleep(50);
     carol.send({ type: "join", room: wireRoom(GROUP), peerId: short(CAROL), username: "carol", ts: Date.now() });
     carol.send({ type: "join", room: wireRoom(OPEN), peerId: short(CAROL), username: "carol", ts: Date.now() });
+    carol.send({ type: "join", room: wireRoom(FREE), peerId: short(CAROL), username: "carol", ts: Date.now() });
     await sleep(200);
   });
 
@@ -214,6 +229,51 @@ describe("a message with a threat, a slur and an adult link, from a peer", () =>
       if (!notice) await sleep(50);
     }
     assert.ok(notice, "a moderation notice for the threat");
+  });
+
+  // Child safety holds in every group, even one whose creator turned the other
+  // filters off, and in what arrives from a build that checks nothing before it
+  // sends: the words are not kept, and a notice says the message was filtered.
+  describe("child sexual exploitation from a peer", () => {
+    const noticeFor = async (roomKey, id) => {
+      for (let i = 0; i < 60; i++) {
+        const notice = (await history(roomKey)).find((m) => m.type === "system" && m.moderationNotice && m.id?.startsWith(`mod-${id}`));
+        if (notice) return notice;
+        await sleep(50);
+      }
+      return null;
+    };
+
+    it("is held back in a group with every filter off, with a notice that says why", async () => {
+      const id = randomBytes(16).toString("hex");
+      carol.send({ room: wireRoom(FREE), id, sender: short(CAROL), sn: "carol", ts: Date.now(), ...encryptMsg(CHILD_TEXT, FREE) });
+      const notice = await noticeFor(FREE, id);
+      assert.ok(notice, "a moderation notice");
+      assert.match(notice.message ?? notice.text, /carol: message filtered \(child safety\)/);
+      const shown = await history(FREE);
+      assert.equal(shown.some((m) => m.id === id), false);
+      assert.equal(shown.some((m) => String(m.message ?? m.text ?? "").includes(CHILD_TEXT)), false);
+    });
+
+    it("is held back from somebody's history too", async () => {
+      const id = randomBytes(16).toString("hex");
+      carol.send({ type: "sync", room: wireRoom(FREE), id, sender: short(CAROL), sn: "carol", ts: Date.now(), ...encryptMsg(CHILD_TEXT, FREE) });
+      assert.ok(await noticeFor(FREE, id), "a moderation notice");
+      assert.equal((await history(FREE)).some((m) => m.id === id), false);
+    });
+
+    it("cannot be sent to a group, and lands in a direct message", async () => {
+      const sent = await call("send", "POST", { message: CHILD_TEXT }, FREE);
+      assert.equal(sent.error, "Message blocked: child safety");
+      const id = randomBytes(16).toString("hex");
+      carol.send({ room: wireRoom(DM), id, sender: short(CAROL), sn: "carol", ts: Date.now(), ...encryptMsg(CHILD_TEXT, DM) });
+      let found;
+      for (let i = 0; i < 60 && !found; i++) {
+        found = (await history(DM)).find((m) => m.id === id);
+        if (!found) await sleep(50);
+      }
+      assert.equal(found?.message ?? found?.text, CHILD_TEXT);
+    });
   });
 
   // A file's name shows in the chat list and in search as well as on the file, so
