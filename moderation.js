@@ -1,4 +1,5 @@
 import { createWordMatcher, parseWordList } from "./lib/word-match.js";
+import { isChildSexualContent } from "./lib/child-safety.js";
 
 export const MAX_MSGS_PER_WINDOW = 10;
 export const WINDOW_MS = 10_000;
@@ -303,6 +304,9 @@ export function checkContent(text, roomMod) {
   // links all pass. The spam limit still holds, and images are still checked
   // and shown behind a warning.
   if (roomMod?.directMessage === true) return { flagged: false, reason: "" };
+
+  // On in every group, whatever its settings say (lib/child-safety.js).
+  if (isChildSexualContent(text)) return { flagged: true, reason: "child safety" };
 
   // The two toggles gate different things. Abuse covers threats and targeted
   // harassment; nsfwFilter covers the shared word list. Both used to scan that
