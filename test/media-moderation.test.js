@@ -231,13 +231,14 @@ describe("media moderation", () => {
     assert.match(forward, /screenAndUploadFiles\(\[await forwardedFile\(item\.file, fromRoom\)\], \{ roomKey: targetRoomKey, forwarded: true \}\)/);
     assert.doesNotMatch(forward, /uploadAndSendFile\(/);
 
-    // A profile or room picture is broadcast to every peer, so both go through
-    // the check too, before they are even resized.
-    for (const input of ["set-avatar-input", "new-room-avatar-input"]) {
-      const handler = app.slice(app.indexOf(`$("${input}")?.addEventListener`));
-      const guard = handler.indexOf("await refuseUnsafePicture(file)");
-      const resize = handler.indexOf("await resizeImage(file)");
-      assert.ok(guard > -1 && guard < resize, `${input} must be screened before it is resized`);
+    // A profile or room picture is broadcast to every peer, so each is picked
+    // in one place, which screens it before it is even resized.
+    const picker = app.slice(app.indexOf("const pictures = createPicturePick("));
+    const guard = picker.indexOf("await refuseUnsafePicture(file)");
+    assert.ok(guard > -1 && guard < picker.indexOf("resizeImage(file)"), "a picture must be screened before it is resized");
+    assert.equal(app.match(/(?<!function )resizeImage\(/g)?.length, 1);
+    for (const input of ["set-avatar-input", "new-room-avatar-input", "edit-room-avatar-input"]) {
+      assert.ok(app.includes(`$("${input}")?.addEventListener("change", (e) => pictures.pick(e.target, `), `${input} must be screened`);
     }
   });
 

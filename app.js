@@ -58,6 +58,7 @@ import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
 import { mayFocusComposer } from "./lib/composer-focus.js";
 import { messageLabel, rowStays, stepTo } from "./lib/message-keys.js";
 import { copyableLink } from "./lib/link-copy.js";
+import { createPicturePick, formState } from "./lib/unsaved-changes.js";
 import { mimeFromName, openAction } from "./lib/file-open.js";
 import { clampWidth, maxWidth, MIN_WIDTH, readWidth, saveWidth, widthForKey } from "./lib/chat-list-width.js";
 import {
@@ -3368,6 +3369,7 @@ $("create-room-form")?.addEventListener("submit", async (e) => {
   creatingRoom = true;
   if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "Creating…"; }
   try {
+    if (!(await pictures.settled())) return;
     const body = { name, bio: $("new-room-bio").value.trim(), link: $("new-room-link").value.trim() };
     if (pendingRoomAvatar) body.avatar = pendingRoomAvatar;
     body.moderation = {
@@ -3895,20 +3897,14 @@ function openEditRoom(roomKey) {
   $("edit-mod-link-picture").hidden = roomKey === PRE_JOINED_ROOM_KEY;
   $("edit-mod-spam-limit").value = String(moderation.spamRateLimit || 10);
   $("room-info-modal")?.classList.remove("open");
-  openModal("edit-room-modal");
+  openEditor("edit-room-modal");
   queueMicrotask(() => $("edit-room-name")?.focus());
 }
 
-$("edit-room-avatar-input")?.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  e.target.value = "";
-  if (!file) return;
-  try {
-    await refuseUnsafePicture(file);
-    pendingEditAvatar = await resizeImage(file);
-    $("edit-room-avatar-preview").src = pendingEditAvatar;
-  } catch (err) { alert(err.message); }
-});
+$("edit-room-avatar-input")?.addEventListener("change", (e) => pictures.pick(e.target, (picture) => {
+  pendingEditAvatar = picture;
+  $("edit-room-avatar-preview").src = picture;
+}));
 
 let savingRoom = false;
 $("edit-room-form")?.addEventListener("submit", async (e) => {
@@ -3921,6 +3917,7 @@ $("edit-room-form")?.addEventListener("submit", async (e) => {
   savingRoom = true;
   if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "Saving…"; }
   try {
+    if (!(await pictures.settled())) return;
     const body = {
       name,
       bio: $("edit-room-bio").value.trim(),
@@ -4555,14 +4552,14 @@ function openSettings() {
   $("set-avatar-preview").src = avatar(S.profile?.username, 64, S.profile?.avatar);
   pendingAvatar = null;
   renderBlockedList();
-  openModal("settings-modal");
+  openEditor("settings-modal");
 }
 $("settings-btn")?.addEventListener("click", openSettings);
 
 $("settings-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const username = validateUsernameOrAlert($("set-username").value);
-  if (!username) return;
+  if (!username || !(await pictures.settled())) return;
   const oldUsername = S.profile?.username;
   const lower = username.toLowerCase();
   if (oldUsername?.toLowerCase() !== lower) {
@@ -4693,16 +4690,65 @@ function $(id) { return document.getElementById(id); }
 
 function openModal(id) { $(id)?.classList.add("open"); }
 function closeAllModals() {
+  pictures.drop();
   document.querySelectorAll(".modal.open").forEach((m) => m.classList.remove("open"));
 }
+
+const pictures = createPicturePick({
+  prepare: async (file) => {
+    await refuseUnsafePicture(file);
+    return resizeImage(file);
+  },
+  refused: (err) => alert(err.message),
+});
+
+// Settings and Edit Room ask before they close with something not saved: a
+// click beside them, Cancel or Escape lost a new picture without a word.
+const EDITORS = [
+  { modal: "settings-modal", form: "settings-form", picture: () => pendingAvatar },
+  { modal: "edit-room-modal", form: "edit-room-form", picture: () => pendingEditAvatar },
+];
+let editorOpenedWith = "";
+
+function openEditor(id) {
+  editorOpenedWith = formState($(EDITORS.find(({ modal }) => modal === id).form));
+  openModal(id);
+}
+
+// The open editor's form, when something in it is not saved.
+function unsavedForm() {
+  const editor = EDITORS.find(({ modal }) => $(modal)?.classList.contains("open"));
+  if (!editor) return null;
+  const form = $(editor.form);
+  return pictures.busy() || editor.picture() || formState(form) !== editorOpenedWith ? form : null;
+}
+
+// A click beside a window, its Cancel, or Escape. From the question itself,
+// back to the editor.
+function dismissModals() {
+  const question = $("unsaved-modal");
+  if (question?.classList.contains("open")) {
+    question.classList.remove("open");
+  } else if (unsavedForm()) {
+    openModal("unsaved-modal");
+    $("unsaved-save")?.focus();
+  } else {
+    closeAllModals();
+  }
+}
+
+$("unsaved-discard")?.addEventListener("click", () => closeAllModals());
+$("unsaved-save")?.addEventListener("click", () => {
+  $("unsaved-modal").classList.remove("open");
+  unsavedForm()?.requestSubmit();
+});
 
 // A search inside a chat stays open until its button or Escape closes it, or
 // another chat opens. Closing it on any click outside it lost the place: the
 // chat went back to its newest message as soon as a message it found was
 // picked to forward, reacted to or opened.
 document.addEventListener("click", (e) => {
-  if (e.target.classList.contains("modal")) closeAllModals();
-  if (e.target.hasAttribute("data-close")) closeAllModals();
+  if (e.target.classList.contains("modal") || e.target.hasAttribute("data-close")) dismissModals();
   const ep = $("emoji-panel");
   if (ep?.classList.contains("open") && !e.target.closest("#emoji-panel") && !e.target.closest("#emoji-btn")) {
     closeEmojiPanel();
@@ -4745,7 +4791,7 @@ document.addEventListener("keydown", (e) => {
       return;
     }
     if (document.querySelector(".modal.open")) {
-      closeAllModals();
+      dismissModals();
       e.preventDefault();
       return;
     }
@@ -4983,25 +5029,15 @@ if (msgArea) {
   });
 }
 
-$("set-avatar-input")?.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  try {
-    await refuseUnsafePicture(file);
-    pendingAvatar = await resizeImage(file);
-    $("set-avatar-preview").src = pendingAvatar;
-  } catch (err) { alert(err.message); }
-});
+$("set-avatar-input")?.addEventListener("change", (e) => pictures.pick(e.target, (picture) => {
+  pendingAvatar = picture;
+  $("set-avatar-preview").src = picture;
+}));
 
-$("new-room-avatar-input")?.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  try {
-    await refuseUnsafePicture(file);
-    pendingRoomAvatar = await resizeImage(file);
-    $("new-room-avatar-preview").src = pendingRoomAvatar;
-  } catch (err) { alert(err.message); }
-});
+$("new-room-avatar-input")?.addEventListener("change", (e) => pictures.pick(e.target, (picture) => {
+  pendingRoomAvatar = picture;
+  $("new-room-avatar-preview").src = picture;
+}));
 
 // Whether the page is in front of the person. In PeerSky Desktop a page behind
 // another tab still reads "visible", since a tab's page has its window's

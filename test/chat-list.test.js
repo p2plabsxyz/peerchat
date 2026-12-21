@@ -231,6 +231,6 @@ describe("your own profile", () => {
     assert.match(app, /\$\("ui-edit-btn"\)\?\.addEventListener\("click", \(\) => \{\s+closeAllModals\(\);\s+openSettings\(\);\s+\}\);/);
     assert.match(app, /\$\("settings-btn"\)\?\.addEventListener\("click", openSettings\);/);
     const open = app.slice(app.indexOf("function openSettings() {"), app.indexOf('$("settings-btn")?.addEventListener'));
-    assert.match(open, /openModal\("settings-modal"\);/);
+    assert.match(open, /openEditor\("settings-modal"\);/);
   });
 });
