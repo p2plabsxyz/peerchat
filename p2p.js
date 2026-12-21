@@ -1540,10 +1540,12 @@ function enterMovedRoom(fromKey, toKey, at) {
 // moment after it is made.
 function appendToFeedWhenOpen(roomKey, entry) {
   if (!trackId(entry.id)) return;
-  const write = () => appendToFeed(roomKey, entry).catch(() => {});
+  // Not kept, so it is taken when somebody passes it on again.
+  const forget = () => { seenIds.delete(entry.id); };
+  const write = () => appendToFeed(roomKey, entry).catch(forget);
   if (roomFeeds[roomKey]) return write();
-  if (!chatSdk) return;
-  openFeed(chatSdk, roomKey).then(write).catch(() => {});
+  if (!chatSdk) return forget();
+  openFeed(chatSdk, roomKey).then(write).catch(forget);
 }
 
 // Moves somebody in a room passed on: each checked against the creator key of
@@ -1803,7 +1805,7 @@ function emitRoomUpdate(roomKey) {
 }
 
 async function appendToFeed(roomKey, entry) {
-  const feed = roomFeeds[roomKey];
+  const feed = await liveFeed(roomKey);
   if (!feed) throw new Error("Feed not initialized");
   noteOwnMessage(entry);
   await feed.append(entry);
@@ -1896,7 +1898,7 @@ function peerJoinedAt(conn, rk) {
 async function syncRoomHistoryTo(conn, rk) {
   if (!connectionSharesRoom(conn, rk)) return;
   if (connectionRemovedFrom(conn, rk)) return;
-  const feed = roomFeeds[rk];
+  const feed = await liveFeed(rk);
   if (!feed || !feed.length) return;
   // Sending history the receiver will discard costs every member bandwidth and
   // battery, multiplied by room size. The join announcement re-triggers this.
@@ -1966,7 +1968,7 @@ function cleanReply(value) {
 
 async function receiveReaction(source, msg, via) {
   const roomKey = msg.roomKey;
-  if (!msg.id || !roomKey || !roomFeeds[roomKey]) return;
+  if (!msg.id || !await liveFeed(roomKey)) return;
   const signed = readSignedReaction(msg, wireTopic(roomKey));
   const authorId = authorOf(source, msg, via, signed);
   if (!authorId) return;
@@ -1988,7 +1990,7 @@ async function receiveReaction(source, msg, via) {
 
 async function receiveChatMessage(source, msg, via) {
   const roomKey = msg.roomKey;
-  if (!msg.id || !roomKey || !roomFeeds[roomKey]) return;
+  if (!msg.id || !await liveFeed(roomKey)) return;
   const room = savedData.rooms[roomKey];
   const signed = readSignedMessage(msg, wireTopic(roomKey));
   const authorId = authorOf(source, msg, via, signed);
@@ -3318,6 +3320,22 @@ function openFeed(sdk, roomKey) {
     openingFeeds.set(roomKey, setUpFeed(sdk, roomKey).finally(() => openingFeeds.delete(roomKey)));
   }
   return openingFeeds.get(roomKey);
+}
+
+// A room's feed, opened again if it closed. hypercore closes every session of
+// a feed it finds two versions of, which left the room empty until a restart.
+async function liveFeed(roomKey) {
+  if (!isValidRoomKey(roomKey)) return null;
+  const feed = roomFeeds[roomKey];
+  if (feed && !feed.closing && !feed.closed) return feed;
+  if (feed) {
+    delete roomFeeds[roomKey];
+    console.warn(`[chat] Feed of ${roomKey.slice(0, 8)} was closed, opening it again`);
+  }
+  const room = savedData.rooms[roomKey];
+  if (!chatSdk || !room || room.passedThrough) return null;
+  await openFeed(chatSdk, roomKey).catch(() => {});
+  return roomFeeds[roomKey] || null;
 }
 
 async function setUpFeed(sdk, roomKey) {
@@ -4898,7 +4916,7 @@ async function roomHistory(roomKey) {
   const messages = [];
   const chain = [...roomsBefore(roomKey), ...mergedRooms(roomKey), roomKey];
   for (const key of chain) {
-    const feed = roomFeeds[key];
+    const feed = await liveFeed(key);
     const room = savedData.rooms[key];
     if (!feed) continue;
     const joinedAt = (room && !room.isHost && room.joinedAt) ? room.joinedAt : 0;
@@ -5342,7 +5360,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "react") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        if (!roomFeeds[roomKey]) return respond(404, { error: "Room not found" });
+        if (!await liveFeed(roomKey)) return respond(404, { error: "Room not found" });
         const body = await req.json();
         if (!body.msgId) return respond(400, { error: "Missing msgId" });
         const emoji = body.emoji ?? "";
@@ -5366,7 +5384,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "send") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        if (!roomFeeds[roomKey]) return respond(404, { error: "Room not found" });
+        if (!await liveFeed(roomKey)) return respond(404, { error: "Room not found" });
         if (!checkRate(roomKey)) return respond(429, { error: "Rate limited" });
 
         const body = await req.json();
@@ -5731,7 +5749,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "get-history") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        const feed = roomFeeds[roomKey];
+        const feed = await liveFeed(roomKey);
         if (!feed) {
           if (savedData.rooms[roomKey]) return respond(200, { messages: [] });
           return respond(404, { error: "Room not found" });
@@ -5749,7 +5767,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "receive") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        const feed = roomFeeds[roomKey];
+        const feed = await liveFeed(roomKey);
         if (!feed) return respond(404, { error: "Room not found" });
 
         const stream = new PassThrough();
