@@ -28,6 +28,7 @@ import { collectLoadedMedia, restoreLoadedMedia } from "./lib/kept-media.js";
 import { shouldRerenderMessages } from "./lib/message-sync.js";
 import { joinsGroup } from "./lib/message-groups.js";
 import { createSoundGate } from "./lib/sound-gate.js";
+import { buildEmojiPicker, loadEmojiKeywords, rememberEmoji } from "./lib/emoji-picker.js";
 import { attachmentKind } from "./lib/render-rules.js";
 import { applyInlineFormatting, findLinks, readHeading, splitCodeFences } from "./lib/message-format.js";
 import { DecryptedUrlCache, RoomRefs } from "./lib/attachment-cache.js";
@@ -519,44 +520,6 @@ function largeMediaHtml(url, fileNameOpt, fileSizeOpt, mediaType, extraAttrs = "
   </div>`;
 }
 
-let emojiKeywordsJsonPromise = null;
-const RECENT_EMOJI_KEY = "peerchat-recent-emojis";
-const RECENT_EMOJI_MAX = 24;
-function getRecentEmojis() {
-  try { return JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || "[]"); } catch { return []; }
-}
-function saveRecentEmojis(arr) {
-  try { localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(arr)); } catch {}
-}
-let _recentSectionEl = null;
-let _recentGridEl = null;
-function renderRecentSection() {
-  if (!_recentSectionEl || !_recentGridEl) return;
-  const recents = getRecentEmojis();
-  _recentSectionEl.style.display = recents.length ? "" : "none";
-  _recentGridEl.replaceChildren();
-  const frag = document.createDocumentFragment();
-  for (const ch of recents) {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "emoji-cell"; b.textContent = ch;
-    b.addEventListener("click", (e) => {
-      e.preventDefault(); e.stopPropagation();
-      trackRecentEmoji(ch);
-      insertAtCaret($("message-input"), ch);
-      closeEmojiPanel();
-    });
-    frag.appendChild(b);
-  }
-  _recentGridEl.appendChild(frag);
-}
-function trackRecentEmoji(ch) {
-  let arr = getRecentEmojis().filter((e) => e !== ch);
-  arr.unshift(ch);
-  if (arr.length > RECENT_EMOJI_MAX) arr = arr.slice(0, RECENT_EMOJI_MAX);
-  saveRecentEmojis(arr);
-  renderRecentSection();
-}
-
 function insertAtCaret(textarea, text) {
   if (!textarea) return;
   const start = textarea.selectionStart ?? textarea.value.length;
@@ -586,111 +549,21 @@ function focusMessageInput(active = document.activeElement) {
   if (mayFocusComposer({ active, input, modalOpen: !!document.querySelector(".modal.open") })) input.focus();
 }
 
-function loadEmojiKeywords() {
-  if (!emojiKeywordsJsonPromise) {
-    emojiKeywordsJsonPromise = fetch("./lib/emojilib-emoji-en-US.json").then((r) => {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
-    });
-  }
-  return emojiKeywordsJsonPromise;
-}
-
-async function initEmojiPanel() {
-  const panel = $("emoji-panel");
-  if (!panel || panel.dataset.ready) return;
-  const raw = await loadEmojiKeywords();
-  const byEmoji = Object.create(null);
-  for (const k of Object.keys(raw)) {
-    if (Array.isArray(raw[k])) byEmoji[k] = raw[k];
-  }
-  const all = Object.keys(byEmoji);
-  panel.replaceChildren();
-
-  const search = document.createElement("input");
-  search.type = "search";
-  search.className = "emoji-search";
-  search.placeholder = "Search keywords…";
-  search.autocomplete = "off";
-  search.spellcheck = false;
-
-  const recentSection = document.createElement("div");
-  const recentLabel = document.createElement("div");
-  recentLabel.className = "emoji-section-label";
-  recentLabel.textContent = "Recent";
-  const recentGrid = document.createElement("div");
-  recentGrid.className = "emoji-grid";
-  recentSection.appendChild(recentLabel);
-  recentSection.appendChild(recentGrid);
-  _recentSectionEl = recentSection;
-  _recentGridEl = recentGrid;
-
-  const allLabel = document.createElement("div");
-  allLabel.className = "emoji-section-label";
-  allLabel.textContent = "Emoji";
-
-  const grid = document.createElement("div");
-  grid.className = "emoji-grid";
-
-  function pickMatches(q) {
-    if (!q) return all;
-    return all.filter((emo) => {
-      const kws = byEmoji[emo];
-      for (let i = 0; i < kws.length; i++) {
-        const kw = kws[i];
-        if (typeof kw === "string" && kw.includes(q)) return true;
-      }
-      return false;
-    });
-  }
-
-  function render() {
-    const q = search.value.trim().toLowerCase();
-    recentSection.style.display = q ? "none" : "";
-    allLabel.style.display = q ? "none" : "";
-    const list = pickMatches(q);
-    grid.replaceChildren();
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < list.length; i++) {
-      const ch = list[i];
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "emoji-cell";
-      b.textContent = ch;
-      b.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        trackRecentEmoji(ch);
-        insertAtCaret($("message-input"), ch);
+let composerPicker = null;
+function composerEmojiPicker() {
+  if (!composerPicker) {
+    composerPicker = loadEmojiKeywords().then((keywords) => buildEmojiPicker($("emoji-panel"), {
+      keywords,
+      pick: (emoji) => {
+        rememberEmoji(emoji);
+        insertAtCaret($("message-input"), emoji);
         closeEmojiPanel();
-      });
-      frag.appendChild(b);
-    }
-    grid.appendChild(frag);
+      },
+      close: closeEmojiPanel,
+    }));
+    composerPicker.catch(() => { composerPicker = null; });
   }
-
-  search.addEventListener("input", render);
-  search.addEventListener("click", (e) => e.stopPropagation());
-  // The search sits in the message form. Enter there sent the message, or,
-  // with nothing typed, took you to the message box; it picks the first emoji
-  // found. Escape closes the panel, before anything behind it.
-  search.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing) {
-      e.preventDefault();
-      grid.querySelector(".emoji-cell")?.click();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeEmojiPanel();
-    }
-  });
-  panel.appendChild(search);
-  panel.appendChild(recentSection);
-  panel.appendChild(allLabel);
-  panel.appendChild(grid);
-  renderRecentSection();
-  render();
-  panel.dataset.ready = "1";
+  return composerPicker;
 }
 
 async function toggleEmojiPanel() {
@@ -702,23 +575,22 @@ async function toggleEmojiPanel() {
   }
   panel.classList.add("open");
   panel.setAttribute("aria-hidden", "false");
-  if (!panel.dataset.ready) {
-    panel.replaceChildren();
+  if (!panel.querySelector(".emoji-search")) {
     const p = document.createElement("p");
     p.className = "emoji-load-msg muted small";
     p.textContent = "Loading…";
-    panel.appendChild(p);
+    panel.replaceChildren(p);
   }
   try {
-    await initEmojiPanel();
-    panel.querySelector(".emoji-search")?.focus();
+    const picker = await composerEmojiPicker();
+    picker.refresh();
+    picker.focus();
   } catch (err) {
     console.error("[chat] emojilib:", err);
-    panel.replaceChildren();
     const p = document.createElement("p");
     p.className = "muted small";
     p.textContent = "Could not load emoji keywords.";
-    panel.appendChild(p);
+    panel.replaceChildren(p);
   }
 }
 
@@ -1016,11 +888,31 @@ async function sendReaction(roomKey, msgId, emoji) {
 }
 
 let _activeReactPicker = null;
+let _reactPickerDismiss = null;
 function closeReactPicker() {
+  if (_reactPickerDismiss) document.removeEventListener("click", _reactPickerDismiss, true);
+  _reactPickerDismiss = null;
   if (_activeReactPicker) { _activeReactPicker.remove(); _activeReactPicker = null; }
 }
-function showReactPicker(anchor, roomKey, msgId) {
+
+// Opens a reaction popup above `at`, the box of what opened it, or below where
+// it does not fit, and closes it on a click anywhere else.
+function openReactPopup(popup, at) {
   closeReactPicker();
+  document.body.appendChild(popup);
+  _activeReactPicker = popup;
+  const above = at.top - popup.offsetHeight - 4;
+  const below = Math.min(at.bottom + 4, window.innerHeight - popup.offsetHeight - 4);
+  popup.style.top = Math.max(4, above >= 4 ? above : below) + "px";
+  popup.style.left = Math.max(4, Math.min(at.left, window.innerWidth - popup.offsetWidth - 4)) + "px";
+  const dismiss = (ev) => {
+    if (!popup.contains(ev.target)) closeReactPicker();
+  };
+  _reactPickerDismiss = dismiss;
+  setTimeout(() => { if (_reactPickerDismiss === dismiss) document.addEventListener("click", dismiss, true); }, 0);
+}
+
+function showReactPicker(anchor, roomKey, msgId) {
   const picker = document.createElement("div");
   picker.className = "react-picker";
   picker.setAttribute("role", "toolbar");
@@ -1039,17 +931,52 @@ function showReactPicker(anchor, roomKey, msgId) {
     });
     picker.appendChild(b);
   }
-  document.body.appendChild(picker);
-  _activeReactPicker = picker;
-  const rect = anchor.getBoundingClientRect();
-  picker.style.top = (rect.top - picker.offsetHeight - 4) + "px";
-  picker.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - picker.offsetWidth - 4)) + "px";
-  const dismiss = (ev) => {
-    if (!picker.contains(ev.target)) { closeReactPicker(); document.removeEventListener("click", dismiss, true); }
-  };
-  setTimeout(() => document.addEventListener("click", dismiss, true), 0);
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "react-picker-btn react-picker-more";
+  more.title = "More reactions";
+  more.setAttribute("aria-label", "More reactions");
+  more.innerHTML = '<span class="icon icon-plus" aria-hidden="true"></span>';
+  more.addEventListener("click", (e) => {
+    e.stopPropagation();
+    // Placed by the bar, as the button that opened the bar goes when it closes.
+    void showReactEmojiPicker(picker.getBoundingClientRect(), roomKey, msgId);
+  });
+  picker.appendChild(more);
+  openReactPopup(picker, anchor.getBoundingClientRect());
   picker.addEventListener("keydown", (e) => popupKeys(e, picker, closeReactPicker));
   picker.querySelector("button")?.focus();
+}
+
+// Any emoji as a reaction, from the + after the quick ones.
+async function showReactEmojiPicker(at, roomKey, msgId) {
+  let keywords;
+  try {
+    keywords = await loadEmojiKeywords();
+  } catch (err) {
+    console.error("[chat] emojilib:", err);
+    return;
+  }
+  const popup = document.createElement("div");
+  popup.className = "react-emoji-picker";
+  popup.setAttribute("role", "dialog");
+  popup.setAttribute("aria-label", "React with an emoji");
+  const picker = buildEmojiPicker(popup, {
+    keywords,
+    pick: (emoji, byKeyboard) => {
+      rememberEmoji(emoji);
+      closeReactPicker();
+      sendReaction(roomKey, msgId, emoji);
+      if (byKeyboard) focusBackToMsg();
+    },
+    close: () => {
+      closeReactPicker();
+      focusBackToMsg();
+    },
+  });
+  openReactPopup(popup, at);
+  picker.refresh();
+  picker.focus();
 }
 
 const _blobUrlCache = new Map();

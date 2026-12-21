@@ -189,6 +189,7 @@ import {
 } from "./lib/room-details.js";
 import { lastMessageOf, newestLastMessage, previewNeedsName } from "./lib/message-preview.js";
 import { buildInviteUrl, parseRoomInvite } from "./lib/invite.js";
+import { isReactionValue } from "./lib/reaction-emoji.js";
 import {
   newestHits,
   queryMatcher,
@@ -1955,14 +1956,14 @@ async function receiveReaction(source, msg, via) {
   const authorId = authorOf(source, msg, via, signed);
   if (!authorId) return;
   const header = signed ? signed.header : msg;
-  if (!header.msgId) return;
+  if (!header.msgId || !isReactionValue(header.emoji)) return;
   const ts = Number.isSafeInteger(header.ts) ? header.ts : Date.now();
   if (!arrivesInTime(savedData.rooms[roomKey], via, ts)) return;
   if (!trackId(msg.id)) return;
   if (via === "pass" && !consumeAuthorRate(roomKey, authorId)) return;
   const entry = {
     type: "reaction", id: msg.id, msgId: clamp(header.msgId, 64),
-    emoji: clamp(header.emoji, 10), sender: authorId,
+    emoji: header.emoji, sender: authorId,
     sn: clamp(header.sn, 50) || authorId, ts,
     ...(signed && { ak: msg.ak, h: msg.h, as: msg.as }),
   };
@@ -4888,6 +4889,7 @@ async function roomHistory(roomKey) {
       try {
         const msg = feedEntryToMsg(await feed.get(i), key);
         if (joinedAt && msg.timestamp && msg.timestamp < joinedAt) continue;
+        if (msg.type === "reaction" && !isReactionValue(msg.emoji)) continue;
         if (key !== roomKey && msg.type !== "system" && msg.type !== "reaction") msg.roomKey = key;
         messages.push(msg);
       } catch {}
@@ -5326,9 +5328,10 @@ export async function handleChatRequest(req, sdk) {
         if (!roomFeeds[roomKey]) return respond(404, { error: "Room not found" });
         const body = await req.json();
         if (!body.msgId) return respond(400, { error: "Missing msgId" });
+        const emoji = body.emoji ?? "";
+        if (!isReactionValue(emoji)) return respond(400, { error: "A reaction is one emoji" });
         const id = randomBytes(16).toString("hex");
         if (!trackId(id)) return respond(200, { ok: true });
-        const emoji = clamp(body.emoji || "", 10);
         const entry = {
           type: "reaction", id, msgId: clamp(body.msgId, 64), emoji,
           sender: localId, sn: myName() || localId, ts: Date.now(),

@@ -275,4 +275,37 @@ describe("signed messages passed on", () => {
     bob.send({ type: "pass", room: wireRoom(OLD), m: theirs });
     await eventually(() => alice.passed(id).length === 1, "the reaction passed on");
   });
+
+  it("sends and takes a reaction only when it is one emoji, whole", async () => {
+    const [target] = await shown(OLD);
+    for (const emoji of ["lol", "\u{1F44D}\u{1F44D}", "x".repeat(40), 7]) {
+      assert.equal((await call("react", "POST", { msgId: target.id, emoji }, OLD)).error, "A reaction is one emoji");
+    }
+    // Longer than the ten characters a reaction was cut to before.
+    const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}\u200d\u{1F466}";
+    await call("react", "POST", { msgId: target.id, emoji: family }, OLD);
+    const sent = await eventually(() => alice.frames.find((f) => f.type === "reaction" && f.emoji === family), "the family");
+    assert.equal(readSignedReaction(sent, wireRoom(OLD)).header.emoji, family);
+
+    const reacts = (pair, emoji, sn) => {
+      const id = newId();
+      const ts = Date.now();
+      return { type: "reaction", id, msgId: target.id, emoji, sender: idOf(pair), sn, ts, ...signReaction({ topic: wireRoom(OLD), id, ts, msgId: target.id, emoji, sn }, pair) };
+    };
+    const two = reacts(WRITER, "\u{1F525}\u{1F525}", "Writer");
+    const flag = reacts(WRITER, "\u{1F3F3}\ufe0f\u200d\u{1F308}", "Writer");
+    const word = reacts(ALICE, "lol", "Alice");
+    const thanks = reacts(ALICE, "\u{1F64F}\u{1F3FD}", "Alice");
+    bob.send({ type: "pass", room: wireRoom(OLD), m: two });
+    bob.send({ type: "pass", room: wireRoom(OLD), m: flag });
+    alice.send({ ...word, room: wireRoom(OLD) });
+    alice.send({ ...thanks, room: wireRoom(OLD) });
+    await eventually(() => alice.passed(flag.id).length === 1, "the flag passed on");
+    await sleep(150);
+    assert.equal(alice.passed(two.id).length, 0);
+    const reactions = ((await call("get-history", "GET", null, OLD)).messages || []).filter((m) => m.type === "reaction");
+    assert.equal(reactions.find((m) => m.id === flag.id)?.emoji, flag.emoji);
+    assert.equal(reactions.find((m) => m.id === thanks.id)?.emoji, thanks.emoji);
+    assert.ok(!reactions.some((m) => m.id === two.id || m.id === word.id));
+  });
 });
