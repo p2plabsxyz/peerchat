@@ -47,9 +47,17 @@ describe("link safety", () => {
 
   it("flags a bare address instead of a site name", () => {
     assert.equal(assessLink("http://192.168.1.1/admin").level, LINK_SUSPICIOUS);
-    assert.equal(assessLink("http://[::1]:8080/").level, LINK_SUSPICIOUS);
+    assert.equal(assessLink("http://[2001:db8::1]:8080/").level, LINK_SUSPICIOUS);
     // http://2130706433/ is 127.0.0.1 written as one number.
     assert.equal(assessLink("http://2130706433/").level, LINK_SUSPICIOUS);
+    assert.equal(assessLink("http://127.00.0.1/").level, LINK_SUSPICIOUS);
+  });
+
+  it("leaves an address on the reader's own computer alone", () => {
+    for (const url of ["http://127.0.0.1:11435", "http://127.1.1.0/", "http://[::1]:8080/", "http://localhost:3000/"]) {
+      assert.equal(assessLink(url).level, LINK_OK, url);
+      assert.equal(warnAboutLink(url), "", url);
+    }
   });
 
   it("flags a name built from lookalike characters", () => {
