@@ -38,7 +38,7 @@ describe("opening a file sent in a chat", () => {
 
   it("opens a decrypted file by its name, never the blob as it is", () => {
     const open = between("function openFileAttachment(", "\nfunction isHyperFileUrl(");
-    assert.match(open, /\.then\(\(src\) => openDecrypted\(src, name\)\)/);
+    assert.match(open, /if \(src && wrap\.isConnected\) openDecrypted\(src, name\);/);
     assert.doesNotMatch(open, /\.then\(\(src\) => window\.open\(src\)\)/);
     assert.match(open, /a\.download = sanitizeDownloadFilename\(name\)/);
     assert.match(app, /import \{ mimeFromName, openAction \} from "\.\/lib\/file-open\.js";/);

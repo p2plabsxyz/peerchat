@@ -21,7 +21,9 @@ import {
   sealAttachmentStream,
   sealedAttachmentLength,
   sealsInFrames,
+  UnreadableAttachment,
 } from "./lib/attachment-crypto.js";
+import { checkAttachmentResponse, createQueue, createWaits, whenArrived } from "./lib/attachment-load.js";
 import { holdInView, shouldScrollToUnread, stickToBottom } from "./lib/scroll.js";
 import { createPresenceHold, presenceWithHeld } from "./lib/presence.js";
 import { collectLoadedMedia, restoreLoadedMedia } from "./lib/kept-media.js";
@@ -109,6 +111,10 @@ let mentionIdx = -1;
 const roomDriveUrls = new Map();
 const decryptedUrls = new DecryptedUrlCache();
 const roomRefs = new RoomRefs();
+// Attachments whose data has not arrived yet wait here, and are asked for
+// again at once when someone comes online.
+const attachmentWaits = createWaits();
+const attachmentRetries = createQueue();
 let draftDriveUrl = null;
 const DRAFT_STORAGE_KEY = "peerchat-msg-drafts";
 const ACTIVE_ROOM_KEY = "peerchat-active-room";
@@ -292,13 +298,14 @@ function shouldAutoInline(fileSize) {
 
 function expandLargeMedia(wrap) {
   const url = wrap.getAttribute("data-file-url");
-  if (!url) return;
-  // Read before the label is replaced: the type a video plays as comes from it.
+  if (!url || wrap.dataset.loading) return;
+  wrap.dataset.loading = "1";
+  // The type a video plays as comes from its name.
   const fileName = wrap.querySelector(".msg-file-attach-name")?.textContent;
-  const openZone = wrap.querySelector(".msg-file-attach-open");
-  if (openZone) openZone.innerHTML = '<span class="muted small">Loading…</span>';
   const mediaType = wrap.getAttribute("data-large-type") || 'image';
   const isVideo = mediaType === 'video';
+  const kind = isVideo ? "video" : "picture";
+  const note = cardNote(wrap, `Loading the ${kind}…`);
   const el = document.createElement(isVideo ? 'video' : 'img');
   el.className = 'msg-file-img';
   el.dataset.mediaKey = url;
@@ -312,11 +319,17 @@ function expandLargeMedia(wrap) {
     el.alt = 'image';
     el.loading = 'lazy';
   }
+  const roomKey = roomRefs.key(wrap.getAttribute("data-file-room"));
   const src = wrap.getAttribute("data-file-enc") === "1"
-    ? resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), fileName)
+    ? loadWhenArrived(url, () => resolveDecryptedUrl(url, roomKey, fileName), () => wrap.isConnected)
     : Promise.resolve(url);
-  src.then((s) => { el.src = s; wrap.replaceWith(el); el.focus(); })
-    .catch(() => { if (openZone) openZone.innerHTML = '<span class="muted small">Attachment could not be decrypted</span>'; });
+  src.then((s) => {
+    if (!s || !wrap.isConnected) return;
+    el.src = s;
+    wrap.replaceWith(el);
+    el.focus();
+  }).catch(() => { note.textContent = `This ${kind} can't be opened`; })
+    .finally(() => { delete wrap.dataset.loading; });
 }
 
 // Open, by click or by key. An encrypted file opens decrypted: its address on
@@ -327,9 +340,18 @@ function openFileAttachment(wrap) {
   if (wrap.classList.contains("large-media-placeholder")) {
     expandLargeMedia(wrap);
   } else if (wrap.getAttribute("data-file-enc") === "1") {
+    if (wrap.dataset.loading) return;
+    wrap.dataset.loading = "1";
     const name = wrap.querySelector(".msg-file-attach-name")?.textContent || "";
-    resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), name)
-      .then((src) => openDecrypted(src, name)).catch(() => alert("Could not decrypt this attachment."));
+    const roomKey = roomRefs.key(wrap.getAttribute("data-file-room"));
+    const note = cardNote(wrap, "Loading the file…");
+    loadWhenArrived(url, () => resolveDecryptedUrl(url, roomKey, name), () => wrap.isConnected)
+      .then((src) => {
+        note.remove();
+        if (src && wrap.isConnected) openDecrypted(src, name);
+      })
+      .catch(() => { note.textContent = "This file can't be opened"; })
+      .finally(() => { delete wrap.dataset.loading; });
   } else {
     window.open(url);
   }
@@ -598,10 +620,40 @@ async function toggleEmojiPanel() {
 function resolveDecryptedUrl(url, roomKey, fileName) {
   const type = mimeFromName(fileName);
   return decryptedUrls.get(url, roomKey, async () => {
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    if (!roomKey) throw new UnreadableAttachment("No key for this attachment");
+    const resp = checkAttachmentResponse(await fetch(url));
     return URL.createObjectURL(await decryptedBlob(resp, roomKey, type));
   }, type);
+}
+
+// An attachment asked for until its data arrives, while `shown()` says it is on
+// screen. The tries after the first take turns on each drive.
+function loadWhenArrived(url, load, shown) {
+  let drive = url;
+  try { drive = new URL(url).host; } catch {}
+  return whenArrived(load, {
+    shown,
+    wait: attachmentWaits.wait,
+    retry: (run) => attachmentRetries(drive, run),
+  });
+}
+
+// What shows in an attachment's place while it loads, or once it turns out it
+// cannot be opened.
+function attachmentNote(text) {
+  const note = document.createElement("span");
+  note.className = "msg-attach-note muted small";
+  note.textContent = text;
+  return note;
+}
+
+// The same, under a file card's name.
+function cardNote(wrap, text) {
+  const info = wrap.querySelector(".msg-file-attach-info");
+  const note = info?.querySelector(".msg-attach-note") || attachmentNote(text);
+  note.textContent = text;
+  info?.appendChild(note);
+  return note;
 }
 
 function encAttrs(roomKey) {
@@ -620,10 +672,6 @@ function encryptedAttachmentHtml(url, msg) {
   const tag = kind === "video" ? "video" : "img";
   const extra = kind === "video" ? " controls preload=\"metadata\" muted" : " alt=\"image\" loading=\"lazy\"";
   return `<${tag} class="msg-file-img" data-enc-src="${esc(url)}" data-file-room="${roomRefs.ref(roomKey)}" data-file-name="${esc(name)}"${extra}></${tag}>`;
-}
-
-function replaceWithNotice(el, text, className) {
-  el.replaceWith(Object.assign(document.createElement("span"), { className, textContent: text }));
 }
 
 // Screens what arrived, not only what is sent. The sending side can be stripped
@@ -686,9 +734,17 @@ function hydrateEncryptedMedia(root) {
     el.removeAttribute("data-enc-src");
     el.dataset.mediaKey = url;
     const own = isOwnMessageMedia(el);
-    resolveDecryptedUrl(url, roomRefs.key(el.getAttribute("data-file-room")), el.getAttribute("data-file-name"))
-      .then((src) => (own ? (el.src = src) : screenIncomingMedia(el, src)))
-      .catch(() => { replaceWithNotice(el, "Attachment could not be decrypted", "muted small"); });
+    const kind = el.tagName === "VIDEO" ? "video" : "picture";
+    const note = attachmentNote(`Loading the ${kind}…`);
+    el.replaceWith(note);
+    const roomKey = roomRefs.key(el.getAttribute("data-file-room"));
+    loadWhenArrived(url, () => resolveDecryptedUrl(url, roomKey, el.getAttribute("data-file-name")), () => note.isConnected)
+      .then((src) => {
+        if (!src || !note.isConnected) return;
+        note.replaceWith(el);
+        return own ? (el.src = src) : screenIncomingMedia(el, src);
+      })
+      .catch(() => { if (note.isConnected) note.textContent = `This ${kind} can't be opened`; });
   }
 
   // Unencrypted attachments come straight off a drive, so they are screened
@@ -3025,6 +3081,7 @@ function connectGlobalSSE() {
       if (isOnline) {
         presenceHold.online(peerId);
         S.onlinePeers.add(peerId);
+        attachmentWaits.wake();
       } else {
         // Usually a redial. Keep them on screen until the grace runs out, and
         // let the prune below take them off if they really have gone.

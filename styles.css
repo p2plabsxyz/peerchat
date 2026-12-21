@@ -1232,6 +1232,9 @@ a:hover { text-decoration: none; }
   font-size: 0.72rem;
   color: var(--muted);
 }
+.msg-attach-note { display: block; margin-top: 6px; }
+.msg-file-attach-info .msg-attach-note { margin-top: 1px; }
+.msg-bubble-media .msg-attach-note { margin-top: 0; }
 .msg-file-attach-dl-btn {
   all: unset;
   box-sizing: border-box;

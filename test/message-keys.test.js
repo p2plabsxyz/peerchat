@@ -117,7 +117,7 @@ describe("the page", () => {
   });
 
   it("reads a file's name, not only what its buttons do", () => {
-    const card = between("function fileAttachHtml(", "let emojiKeywordsJsonPromise");
+    const card = between("function fileAttachHtml(", "function insertAtCaret(");
     assert.match(card, /role="link" tabindex="0" aria-label="Open \$\{escN\} in new tab"/);
     assert.match(card, /role="button" tabindex="0" aria-label="Load \$\{escN\}"/);
     assert.equal(card.match(/aria-label="Download \$\{escN\}"/g)?.length, 2);
