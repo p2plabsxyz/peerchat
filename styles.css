@@ -567,13 +567,27 @@ html, body {
   padding-inline: 2px;
 }
 .reaction-bubble {
-  all: unset; cursor: pointer;
+  all: unset; cursor: pointer; position: relative;
   font-size: 0.75rem; line-height: 1.4; padding: 1px 8px; border-radius: 999px;
   background: var(--soft); border: 1px solid var(--border);
   display: inline-flex; align-items: center; gap: 4px;
   transition: background 0.12s;
 }
 .reaction-bubble:hover { background: var(--hover); }
+.reaction-bubble:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.reaction-who {
+  display: none; position: absolute; z-index: 5;
+  bottom: calc(100% + 6px); left: 0;
+  width: max-content; max-width: 240px;
+  padding: 5px 9px; border-radius: 8px;
+  background: var(--popup-bg); border: 1px solid var(--border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  color: var(--text); font-size: 0.75rem; line-height: 1.35;
+  white-space: normal; overflow-wrap: anywhere; pointer-events: none;
+}
+.reaction-bubble.show-who .reaction-who { display: block; }
+.reaction-bubble.who-below .reaction-who { bottom: auto; top: calc(100% + 6px); }
+.reaction-bubble.who-end .reaction-who { left: auto; right: 0; }
 .reaction-mine {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);

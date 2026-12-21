@@ -31,6 +31,7 @@ import { shouldRerenderMessages } from "./lib/message-sync.js";
 import { joinsGroup } from "./lib/message-groups.js";
 import { createSoundGate } from "./lib/sound-gate.js";
 import { buildEmojiPicker, loadEmojiKeywords, rememberEmoji } from "./lib/emoji-picker.js";
+import { whoReacted } from "./lib/reaction-names.js";
 import { attachmentKind } from "./lib/render-rules.js";
 import { applyInlineFormatting, findLinks, readHeading, splitCodeFences } from "./lib/message-format.js";
 import { DecryptedUrlCache, RoomRefs } from "./lib/attachment-cache.js";
@@ -909,12 +910,34 @@ function renderReactionBubbles(roomKey, msgId) {
     b.className = "reaction-bubble";
     const isMine = users.some(u => u.peerId === S.profile?.id);
     if (isMine) b.classList.add("reaction-mine");
-    b.textContent = `${emoji} ${count}`;
-    b.title = users.map(u => u.username).join(", ");
+    const names = whoReacted(users, {
+      isOwn: isOwnId,
+      nameOf: (u) => S.peerProfiles[u.peerId]?.username || u.username,
+    });
+    const who = document.createElement("span");
+    who.className = "reaction-who";
+    who.setAttribute("aria-hidden", "true");
+    who.textContent = names;
+    b.append(`${emoji} ${count}`, who);
+    b.setAttribute("aria-description", names);
+    b.addEventListener("mouseenter", () => showWhoReacted(b, who));
+    b.addEventListener("focus", () => showWhoReacted(b, who));
+    b.addEventListener("mouseleave", () => b.classList.remove("show-who"));
+    b.addEventListener("blur", () => b.classList.remove("show-who"));
     b.addEventListener("click", (e) => { e.stopPropagation(); sendReaction(roomKey, msgId, emoji); });
     frag.appendChild(b);
   }
   return frag;
+}
+
+// Above the bubble where the chat has room for it, below it at the top, and
+// leaning left where it would run past the right edge.
+function showWhoReacted(bubble, who) {
+  bubble.classList.add("show-who");
+  const box = ($("messages") || document.documentElement).getBoundingClientRect();
+  const at = bubble.getBoundingClientRect();
+  bubble.classList.toggle("who-below", at.top - who.offsetHeight - 6 < box.top);
+  bubble.classList.toggle("who-end", at.left + who.offsetWidth > box.right - 4);
 }
 
 function updateReactionBubblesFor(msgId) {
