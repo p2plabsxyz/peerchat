@@ -189,7 +189,7 @@ import {
 } from "./lib/room-details.js";
 import { lastMessageOf, newestLastMessage, previewNeedsName } from "./lib/message-preview.js";
 import { buildInviteUrl, parseRoomInvite } from "./lib/invite.js";
-import { isReactionValue } from "./lib/reaction-emoji.js";
+import { isReactionEmoji, isReactionValue } from "./lib/reaction-emoji.js";
 import {
   newestHits,
   queryMatcher,
@@ -1740,6 +1740,20 @@ function isOwnSender(peerId) {
   return !!id && (id === normPeerId(localId) || siblingIds.has(id.slice(0, 8)));
 }
 
+// This person's own messages, from any of their devices, by id: a reaction to
+// one of them is news to them, a reaction to anybody else's is not.
+const ownMessageIds = new Set();
+function noteOwnMessage(entry) {
+  if (entry?.type || !entry?.id || !isOwnSender(entry.sender)) return;
+  ownMessageIds.add(entry.id);
+  if (ownMessageIds.size > SEEN_CAP) ownMessageIds.delete(ownMessageIds.values().next().value);
+}
+
+function reactsToOwnMessage(entry) {
+  return entry?.type === "reaction" && isReactionEmoji(entry.emoji) && !!entry.sender &&
+    !isOwnSender(entry.sender) && !isPeerBlocked(entry.sender) && ownMessageIds.has(entry.msgId);
+}
+
 // A direct chat with another of this person's devices is a chat with
 // themselves. It is stored under the other device's name, the one its request
 // or answer came with, and every update used to put that name back. One with
@@ -1791,6 +1805,7 @@ function emitRoomUpdate(roomKey) {
 async function appendToFeed(roomKey, entry) {
   const feed = roomFeeds[roomKey];
   if (!feed) throw new Error("Feed not initialized");
+  noteOwnMessage(entry);
   await feed.append(entry);
 }
 
@@ -3318,6 +3333,7 @@ async function setUpFeed(sdk, roomKey) {
     try {
       const e = await feed.get(i);
       if (e.id) seenIds.add(e.id);
+      noteOwnMessage(e);
       if (stale && !e.type && e.ts === last.timestamp && e.sender === last.sender) lastEntry = e;
     } catch {}
   }
@@ -3333,6 +3349,7 @@ async function setUpFeed(sdk, roomKey) {
     try {
       const entry = await feed.get(feed.length - 1);
       const msg = feedEntryToMsg(entry, roomKey);
+      if (reactsToOwnMessage(entry)) msg.onOwnMessage = true;
       // Something new in a room that moved, from somebody who has not moved
       // yet, shows in the room it went to, with its own room's key for files.
       const shown = finalRoomKey(roomKey);
@@ -3398,7 +3415,7 @@ async function setUpFeed(sdk, roomKey) {
             room.unreadMentions = (room.unreadMentions || 0) + 1;
           }
         }
-        if (isReaction && shown !== activeRoom && !isOwnSender(msg.sender) && !wasRead) {
+        if (msg.onOwnMessage && shown !== activeRoom && !wasRead) {
           room.unreadCount = (room.unreadCount || 0) + 1;
         }
         emitRoomUpdate(shown);
@@ -3734,8 +3751,8 @@ async function takeSiblingReads(conn, reads) {
 const MAX_UNREAD_SCAN = 1000;
 
 // What a chat holds from after `at` that counts as unread, as a message coming
-// in counts: messages and reactions from other people, not from someone
-// blocked.
+// in counts: messages from other people, not from someone blocked, and their
+// reactions to this person's own messages.
 async function unreadAfter(shown, at) {
   const room = savedData.rooms[shown];
   const uname = savedData.profile?.username;
@@ -3751,7 +3768,7 @@ async function unreadAfter(shown, at) {
       if (!entry || entry.type === "system" || !(Number(entry.ts) > at)) continue;
       if (!entry.sender || isOwnSender(entry.sender) || isPeerBlocked(entry.sender)) continue;
       if (entry.type === "reaction") {
-        if (entry.emoji) count += 1;
+        if (reactsToOwnMessage(entry)) count += 1;
         continue;
       }
       count += 1;

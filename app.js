@@ -2843,7 +2843,8 @@ function connectGlobalSSE() {
           if (!S.reactionNotified[rk]) S.reactionNotified[rk] = {};
           if (!S.reactionNotified[rk][msg.msgId]) S.reactionNotified[rk][msg.msgId] = new Set();
           const alreadyNotified = S.reactionNotified[rk][msg.msgId].has(msg.sender);
-          if (!alreadyNotified && msg.emoji && !readAlready(room, msg)) {
+          // Only a reaction to something you wrote is news to you.
+          if (!alreadyNotified && msg.emoji && msg.onOwnMessage === true && !readAlready(room, msg)) {
             S.reactionNotified[rk][msg.msgId].add(msg.sender);
             if (rk !== S.activeRoom) {
               room.unreadCount = (room.unreadCount || 0) + 1;
