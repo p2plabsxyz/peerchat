@@ -21,13 +21,17 @@ import {
   sealAttachmentStream,
   sealedAttachmentLength,
   sealsInFrames,
+  UnreadableAttachment,
 } from "./lib/attachment-crypto.js";
+import { checkAttachmentResponse, createQueue, createWaits, whenArrived } from "./lib/attachment-load.js";
 import { holdInView, shouldScrollToUnread, stickToBottom } from "./lib/scroll.js";
 import { createPresenceHold, presenceWithHeld } from "./lib/presence.js";
 import { collectLoadedMedia, restoreLoadedMedia } from "./lib/kept-media.js";
 import { shouldRerenderMessages } from "./lib/message-sync.js";
 import { joinsGroup } from "./lib/message-groups.js";
 import { createSoundGate } from "./lib/sound-gate.js";
+import { buildEmojiPicker, loadEmojiKeywords, rememberEmoji } from "./lib/emoji-picker.js";
+import { whoReacted } from "./lib/reaction-names.js";
 import { attachmentKind } from "./lib/render-rules.js";
 import { applyInlineFormatting, findLinks, readHeading, splitCodeFences } from "./lib/message-format.js";
 import { DecryptedUrlCache, RoomRefs } from "./lib/attachment-cache.js";
@@ -54,6 +58,7 @@ import { readReplyDrafts, setReplyDraft } from "./lib/reply-drafts.js";
 import { mayFocusComposer } from "./lib/composer-focus.js";
 import { messageLabel, rowStays, stepTo } from "./lib/message-keys.js";
 import { copyableLink } from "./lib/link-copy.js";
+import { createPicturePick, formState } from "./lib/unsaved-changes.js";
 import { mimeFromName, openAction } from "./lib/file-open.js";
 import { clampWidth, maxWidth, MIN_WIDTH, readWidth, saveWidth, widthForKey } from "./lib/chat-list-width.js";
 import {
@@ -108,6 +113,10 @@ let mentionIdx = -1;
 const roomDriveUrls = new Map();
 const decryptedUrls = new DecryptedUrlCache();
 const roomRefs = new RoomRefs();
+// Attachments whose data has not arrived yet wait here, and are asked for
+// again at once when someone comes online.
+const attachmentWaits = createWaits();
+const attachmentRetries = createQueue();
 let draftDriveUrl = null;
 const DRAFT_STORAGE_KEY = "peerchat-msg-drafts";
 const ACTIVE_ROOM_KEY = "peerchat-active-room";
@@ -291,13 +300,14 @@ function shouldAutoInline(fileSize) {
 
 function expandLargeMedia(wrap) {
   const url = wrap.getAttribute("data-file-url");
-  if (!url) return;
-  // Read before the label is replaced: the type a video plays as comes from it.
+  if (!url || wrap.dataset.loading) return;
+  wrap.dataset.loading = "1";
+  // The type a video plays as comes from its name.
   const fileName = wrap.querySelector(".msg-file-attach-name")?.textContent;
-  const openZone = wrap.querySelector(".msg-file-attach-open");
-  if (openZone) openZone.innerHTML = '<span class="muted small">Loading…</span>';
   const mediaType = wrap.getAttribute("data-large-type") || 'image';
   const isVideo = mediaType === 'video';
+  const kind = isVideo ? "video" : "picture";
+  const note = cardNote(wrap, `Loading the ${kind}…`);
   const el = document.createElement(isVideo ? 'video' : 'img');
   el.className = 'msg-file-img';
   el.dataset.mediaKey = url;
@@ -311,11 +321,17 @@ function expandLargeMedia(wrap) {
     el.alt = 'image';
     el.loading = 'lazy';
   }
+  const roomKey = roomRefs.key(wrap.getAttribute("data-file-room"));
   const src = wrap.getAttribute("data-file-enc") === "1"
-    ? resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), fileName)
+    ? loadWhenArrived(url, () => resolveDecryptedUrl(url, roomKey, fileName), () => wrap.isConnected)
     : Promise.resolve(url);
-  src.then((s) => { el.src = s; wrap.replaceWith(el); el.focus(); })
-    .catch(() => { if (openZone) openZone.innerHTML = '<span class="muted small">Attachment could not be decrypted</span>'; });
+  src.then((s) => {
+    if (!s || !wrap.isConnected) return;
+    el.src = s;
+    wrap.replaceWith(el);
+    el.focus();
+  }).catch(() => { note.textContent = `This ${kind} can't be opened`; })
+    .finally(() => { delete wrap.dataset.loading; });
 }
 
 // Open, by click or by key. An encrypted file opens decrypted: its address on
@@ -326,9 +342,18 @@ function openFileAttachment(wrap) {
   if (wrap.classList.contains("large-media-placeholder")) {
     expandLargeMedia(wrap);
   } else if (wrap.getAttribute("data-file-enc") === "1") {
+    if (wrap.dataset.loading) return;
+    wrap.dataset.loading = "1";
     const name = wrap.querySelector(".msg-file-attach-name")?.textContent || "";
-    resolveDecryptedUrl(url, roomRefs.key(wrap.getAttribute("data-file-room")), name)
-      .then((src) => openDecrypted(src, name)).catch(() => alert("Could not decrypt this attachment."));
+    const roomKey = roomRefs.key(wrap.getAttribute("data-file-room"));
+    const note = cardNote(wrap, "Loading the file…");
+    loadWhenArrived(url, () => resolveDecryptedUrl(url, roomKey, name), () => wrap.isConnected)
+      .then((src) => {
+        note.remove();
+        if (src && wrap.isConnected) openDecrypted(src, name);
+      })
+      .catch(() => { note.textContent = "This file can't be opened"; })
+      .finally(() => { delete wrap.dataset.loading; });
   } else {
     window.open(url);
   }
@@ -519,44 +544,6 @@ function largeMediaHtml(url, fileNameOpt, fileSizeOpt, mediaType, extraAttrs = "
   </div>`;
 }
 
-let emojiKeywordsJsonPromise = null;
-const RECENT_EMOJI_KEY = "peerchat-recent-emojis";
-const RECENT_EMOJI_MAX = 24;
-function getRecentEmojis() {
-  try { return JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || "[]"); } catch { return []; }
-}
-function saveRecentEmojis(arr) {
-  try { localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(arr)); } catch {}
-}
-let _recentSectionEl = null;
-let _recentGridEl = null;
-function renderRecentSection() {
-  if (!_recentSectionEl || !_recentGridEl) return;
-  const recents = getRecentEmojis();
-  _recentSectionEl.style.display = recents.length ? "" : "none";
-  _recentGridEl.replaceChildren();
-  const frag = document.createDocumentFragment();
-  for (const ch of recents) {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "emoji-cell"; b.textContent = ch;
-    b.addEventListener("click", (e) => {
-      e.preventDefault(); e.stopPropagation();
-      trackRecentEmoji(ch);
-      insertAtCaret($("message-input"), ch);
-      closeEmojiPanel();
-    });
-    frag.appendChild(b);
-  }
-  _recentGridEl.appendChild(frag);
-}
-function trackRecentEmoji(ch) {
-  let arr = getRecentEmojis().filter((e) => e !== ch);
-  arr.unshift(ch);
-  if (arr.length > RECENT_EMOJI_MAX) arr = arr.slice(0, RECENT_EMOJI_MAX);
-  saveRecentEmojis(arr);
-  renderRecentSection();
-}
-
 function insertAtCaret(textarea, text) {
   if (!textarea) return;
   const start = textarea.selectionStart ?? textarea.value.length;
@@ -586,111 +573,21 @@ function focusMessageInput(active = document.activeElement) {
   if (mayFocusComposer({ active, input, modalOpen: !!document.querySelector(".modal.open") })) input.focus();
 }
 
-function loadEmojiKeywords() {
-  if (!emojiKeywordsJsonPromise) {
-    emojiKeywordsJsonPromise = fetch("./lib/emojilib-emoji-en-US.json").then((r) => {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
-    });
-  }
-  return emojiKeywordsJsonPromise;
-}
-
-async function initEmojiPanel() {
-  const panel = $("emoji-panel");
-  if (!panel || panel.dataset.ready) return;
-  const raw = await loadEmojiKeywords();
-  const byEmoji = Object.create(null);
-  for (const k of Object.keys(raw)) {
-    if (Array.isArray(raw[k])) byEmoji[k] = raw[k];
-  }
-  const all = Object.keys(byEmoji);
-  panel.replaceChildren();
-
-  const search = document.createElement("input");
-  search.type = "search";
-  search.className = "emoji-search";
-  search.placeholder = "Search keywords…";
-  search.autocomplete = "off";
-  search.spellcheck = false;
-
-  const recentSection = document.createElement("div");
-  const recentLabel = document.createElement("div");
-  recentLabel.className = "emoji-section-label";
-  recentLabel.textContent = "Recent";
-  const recentGrid = document.createElement("div");
-  recentGrid.className = "emoji-grid";
-  recentSection.appendChild(recentLabel);
-  recentSection.appendChild(recentGrid);
-  _recentSectionEl = recentSection;
-  _recentGridEl = recentGrid;
-
-  const allLabel = document.createElement("div");
-  allLabel.className = "emoji-section-label";
-  allLabel.textContent = "Emoji";
-
-  const grid = document.createElement("div");
-  grid.className = "emoji-grid";
-
-  function pickMatches(q) {
-    if (!q) return all;
-    return all.filter((emo) => {
-      const kws = byEmoji[emo];
-      for (let i = 0; i < kws.length; i++) {
-        const kw = kws[i];
-        if (typeof kw === "string" && kw.includes(q)) return true;
-      }
-      return false;
-    });
-  }
-
-  function render() {
-    const q = search.value.trim().toLowerCase();
-    recentSection.style.display = q ? "none" : "";
-    allLabel.style.display = q ? "none" : "";
-    const list = pickMatches(q);
-    grid.replaceChildren();
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < list.length; i++) {
-      const ch = list[i];
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "emoji-cell";
-      b.textContent = ch;
-      b.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        trackRecentEmoji(ch);
-        insertAtCaret($("message-input"), ch);
+let composerPicker = null;
+function composerEmojiPicker() {
+  if (!composerPicker) {
+    composerPicker = loadEmojiKeywords().then((keywords) => buildEmojiPicker($("emoji-panel"), {
+      keywords,
+      pick: (emoji) => {
+        rememberEmoji(emoji);
+        insertAtCaret($("message-input"), emoji);
         closeEmojiPanel();
-      });
-      frag.appendChild(b);
-    }
-    grid.appendChild(frag);
+      },
+      close: closeEmojiPanel,
+    }));
+    composerPicker.catch(() => { composerPicker = null; });
   }
-
-  search.addEventListener("input", render);
-  search.addEventListener("click", (e) => e.stopPropagation());
-  // The search sits in the message form. Enter there sent the message, or,
-  // with nothing typed, took you to the message box; it picks the first emoji
-  // found. Escape closes the panel, before anything behind it.
-  search.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing) {
-      e.preventDefault();
-      grid.querySelector(".emoji-cell")?.click();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeEmojiPanel();
-    }
-  });
-  panel.appendChild(search);
-  panel.appendChild(recentSection);
-  panel.appendChild(allLabel);
-  panel.appendChild(grid);
-  renderRecentSection();
-  render();
-  panel.dataset.ready = "1";
+  return composerPicker;
 }
 
 async function toggleEmojiPanel() {
@@ -702,23 +599,22 @@ async function toggleEmojiPanel() {
   }
   panel.classList.add("open");
   panel.setAttribute("aria-hidden", "false");
-  if (!panel.dataset.ready) {
-    panel.replaceChildren();
+  if (!panel.querySelector(".emoji-search")) {
     const p = document.createElement("p");
     p.className = "emoji-load-msg muted small";
     p.textContent = "Loading…";
-    panel.appendChild(p);
+    panel.replaceChildren(p);
   }
   try {
-    await initEmojiPanel();
-    panel.querySelector(".emoji-search")?.focus();
+    const picker = await composerEmojiPicker();
+    picker.refresh();
+    picker.focus();
   } catch (err) {
     console.error("[chat] emojilib:", err);
-    panel.replaceChildren();
     const p = document.createElement("p");
     p.className = "muted small";
     p.textContent = "Could not load emoji keywords.";
-    panel.appendChild(p);
+    panel.replaceChildren(p);
   }
 }
 
@@ -726,10 +622,40 @@ async function toggleEmojiPanel() {
 function resolveDecryptedUrl(url, roomKey, fileName) {
   const type = mimeFromName(fileName);
   return decryptedUrls.get(url, roomKey, async () => {
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    if (!roomKey) throw new UnreadableAttachment("No key for this attachment");
+    const resp = checkAttachmentResponse(await fetch(url));
     return URL.createObjectURL(await decryptedBlob(resp, roomKey, type));
   }, type);
+}
+
+// An attachment asked for until its data arrives, while `shown()` says it is on
+// screen. The tries after the first take turns on each drive.
+function loadWhenArrived(url, load, shown) {
+  let drive = url;
+  try { drive = new URL(url).host; } catch {}
+  return whenArrived(load, {
+    shown,
+    wait: attachmentWaits.wait,
+    retry: (run) => attachmentRetries(drive, run),
+  });
+}
+
+// What shows in an attachment's place while it loads, or once it turns out it
+// cannot be opened.
+function attachmentNote(text) {
+  const note = document.createElement("span");
+  note.className = "msg-attach-note muted small";
+  note.textContent = text;
+  return note;
+}
+
+// The same, under a file card's name.
+function cardNote(wrap, text) {
+  const info = wrap.querySelector(".msg-file-attach-info");
+  const note = info?.querySelector(".msg-attach-note") || attachmentNote(text);
+  note.textContent = text;
+  info?.appendChild(note);
+  return note;
 }
 
 function encAttrs(roomKey) {
@@ -748,10 +674,6 @@ function encryptedAttachmentHtml(url, msg) {
   const tag = kind === "video" ? "video" : "img";
   const extra = kind === "video" ? " controls preload=\"metadata\" muted" : " alt=\"image\" loading=\"lazy\"";
   return `<${tag} class="msg-file-img" data-enc-src="${esc(url)}" data-file-room="${roomRefs.ref(roomKey)}" data-file-name="${esc(name)}"${extra}></${tag}>`;
-}
-
-function replaceWithNotice(el, text, className) {
-  el.replaceWith(Object.assign(document.createElement("span"), { className, textContent: text }));
 }
 
 // Screens what arrived, not only what is sent. The sending side can be stripped
@@ -814,9 +736,17 @@ function hydrateEncryptedMedia(root) {
     el.removeAttribute("data-enc-src");
     el.dataset.mediaKey = url;
     const own = isOwnMessageMedia(el);
-    resolveDecryptedUrl(url, roomRefs.key(el.getAttribute("data-file-room")), el.getAttribute("data-file-name"))
-      .then((src) => (own ? (el.src = src) : screenIncomingMedia(el, src)))
-      .catch(() => { replaceWithNotice(el, "Attachment could not be decrypted", "muted small"); });
+    const kind = el.tagName === "VIDEO" ? "video" : "picture";
+    const note = attachmentNote(`Loading the ${kind}…`);
+    el.replaceWith(note);
+    const roomKey = roomRefs.key(el.getAttribute("data-file-room"));
+    loadWhenArrived(url, () => resolveDecryptedUrl(url, roomKey, el.getAttribute("data-file-name")), () => note.isConnected)
+      .then((src) => {
+        if (!src || !note.isConnected) return;
+        note.replaceWith(el);
+        return own ? (el.src = src) : screenIncomingMedia(el, src);
+      })
+      .catch(() => { if (note.isConnected) note.textContent = `This ${kind} can't be opened`; });
   }
 
   // Unencrypted attachments come straight off a drive, so they are screened
@@ -981,12 +911,34 @@ function renderReactionBubbles(roomKey, msgId) {
     b.className = "reaction-bubble";
     const isMine = users.some(u => u.peerId === S.profile?.id);
     if (isMine) b.classList.add("reaction-mine");
-    b.textContent = `${emoji} ${count}`;
-    b.title = users.map(u => u.username).join(", ");
+    const names = whoReacted(users, {
+      isOwn: isOwnId,
+      nameOf: (u) => S.peerProfiles[u.peerId]?.username || u.username,
+    });
+    const who = document.createElement("span");
+    who.className = "reaction-who";
+    who.setAttribute("aria-hidden", "true");
+    who.textContent = names;
+    b.append(`${emoji} ${count}`, who);
+    b.setAttribute("aria-description", names);
+    b.addEventListener("mouseenter", () => showWhoReacted(b, who));
+    b.addEventListener("focus", () => showWhoReacted(b, who));
+    b.addEventListener("mouseleave", () => b.classList.remove("show-who"));
+    b.addEventListener("blur", () => b.classList.remove("show-who"));
     b.addEventListener("click", (e) => { e.stopPropagation(); sendReaction(roomKey, msgId, emoji); });
     frag.appendChild(b);
   }
   return frag;
+}
+
+// Above the bubble where the chat has room for it, below it at the top, and
+// leaning left where it would run past the right edge.
+function showWhoReacted(bubble, who) {
+  bubble.classList.add("show-who");
+  const box = ($("messages") || document.documentElement).getBoundingClientRect();
+  const at = bubble.getBoundingClientRect();
+  bubble.classList.toggle("who-below", at.top - who.offsetHeight - 6 < box.top);
+  bubble.classList.toggle("who-end", at.left + who.offsetWidth > box.right - 4);
 }
 
 function updateReactionBubblesFor(msgId) {
@@ -1016,11 +968,31 @@ async function sendReaction(roomKey, msgId, emoji) {
 }
 
 let _activeReactPicker = null;
+let _reactPickerDismiss = null;
 function closeReactPicker() {
+  if (_reactPickerDismiss) document.removeEventListener("click", _reactPickerDismiss, true);
+  _reactPickerDismiss = null;
   if (_activeReactPicker) { _activeReactPicker.remove(); _activeReactPicker = null; }
 }
-function showReactPicker(anchor, roomKey, msgId) {
+
+// Opens a reaction popup above `at`, the box of what opened it, or below where
+// it does not fit, and closes it on a click anywhere else.
+function openReactPopup(popup, at) {
   closeReactPicker();
+  document.body.appendChild(popup);
+  _activeReactPicker = popup;
+  const above = at.top - popup.offsetHeight - 4;
+  const below = Math.min(at.bottom + 4, window.innerHeight - popup.offsetHeight - 4);
+  popup.style.top = Math.max(4, above >= 4 ? above : below) + "px";
+  popup.style.left = Math.max(4, Math.min(at.left, window.innerWidth - popup.offsetWidth - 4)) + "px";
+  const dismiss = (ev) => {
+    if (!popup.contains(ev.target)) closeReactPicker();
+  };
+  _reactPickerDismiss = dismiss;
+  setTimeout(() => { if (_reactPickerDismiss === dismiss) document.addEventListener("click", dismiss, true); }, 0);
+}
+
+function showReactPicker(anchor, roomKey, msgId) {
   const picker = document.createElement("div");
   picker.className = "react-picker";
   picker.setAttribute("role", "toolbar");
@@ -1039,17 +1011,52 @@ function showReactPicker(anchor, roomKey, msgId) {
     });
     picker.appendChild(b);
   }
-  document.body.appendChild(picker);
-  _activeReactPicker = picker;
-  const rect = anchor.getBoundingClientRect();
-  picker.style.top = (rect.top - picker.offsetHeight - 4) + "px";
-  picker.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - picker.offsetWidth - 4)) + "px";
-  const dismiss = (ev) => {
-    if (!picker.contains(ev.target)) { closeReactPicker(); document.removeEventListener("click", dismiss, true); }
-  };
-  setTimeout(() => document.addEventListener("click", dismiss, true), 0);
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "react-picker-btn react-picker-more";
+  more.title = "More reactions";
+  more.setAttribute("aria-label", "More reactions");
+  more.innerHTML = '<span class="icon icon-plus" aria-hidden="true"></span>';
+  more.addEventListener("click", (e) => {
+    e.stopPropagation();
+    // Placed by the bar, as the button that opened the bar goes when it closes.
+    void showReactEmojiPicker(picker.getBoundingClientRect(), roomKey, msgId);
+  });
+  picker.appendChild(more);
+  openReactPopup(picker, anchor.getBoundingClientRect());
   picker.addEventListener("keydown", (e) => popupKeys(e, picker, closeReactPicker));
   picker.querySelector("button")?.focus();
+}
+
+// Any emoji as a reaction, from the + after the quick ones.
+async function showReactEmojiPicker(at, roomKey, msgId) {
+  let keywords;
+  try {
+    keywords = await loadEmojiKeywords();
+  } catch (err) {
+    console.error("[chat] emojilib:", err);
+    return;
+  }
+  const popup = document.createElement("div");
+  popup.className = "react-emoji-picker";
+  popup.setAttribute("role", "dialog");
+  popup.setAttribute("aria-label", "React with an emoji");
+  const picker = buildEmojiPicker(popup, {
+    keywords,
+    pick: (emoji, byKeyboard) => {
+      rememberEmoji(emoji);
+      closeReactPicker();
+      sendReaction(roomKey, msgId, emoji);
+      if (byKeyboard) focusBackToMsg();
+    },
+    close: () => {
+      closeReactPicker();
+      focusBackToMsg();
+    },
+  });
+  openReactPopup(popup, at);
+  picker.refresh();
+  picker.focus();
 }
 
 const _blobUrlCache = new Map();
@@ -2916,7 +2923,8 @@ function connectGlobalSSE() {
           if (!S.reactionNotified[rk]) S.reactionNotified[rk] = {};
           if (!S.reactionNotified[rk][msg.msgId]) S.reactionNotified[rk][msg.msgId] = new Set();
           const alreadyNotified = S.reactionNotified[rk][msg.msgId].has(msg.sender);
-          if (!alreadyNotified && msg.emoji && !readAlready(room, msg)) {
+          // Only a reaction to something you wrote is news to you.
+          if (!alreadyNotified && msg.emoji && msg.onOwnMessage === true && !readAlready(room, msg)) {
             S.reactionNotified[rk][msg.msgId].add(msg.sender);
             if (rk !== S.activeRoom) {
               room.unreadCount = (room.unreadCount || 0) + 1;
@@ -3097,6 +3105,7 @@ function connectGlobalSSE() {
       if (isOnline) {
         presenceHold.online(peerId);
         S.onlinePeers.add(peerId);
+        attachmentWaits.wake();
       } else {
         // Usually a redial. Keep them on screen until the grace runs out, and
         // let the prune below take them off if they really have gone.
@@ -3360,6 +3369,7 @@ $("create-room-form")?.addEventListener("submit", async (e) => {
   creatingRoom = true;
   if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "Creating…"; }
   try {
+    if (!(await pictures.settled())) return;
     const body = { name, bio: $("new-room-bio").value.trim(), link: $("new-room-link").value.trim() };
     if (pendingRoomAvatar) body.avatar = pendingRoomAvatar;
     body.moderation = {
@@ -3887,20 +3897,14 @@ function openEditRoom(roomKey) {
   $("edit-mod-link-picture").hidden = roomKey === PRE_JOINED_ROOM_KEY;
   $("edit-mod-spam-limit").value = String(moderation.spamRateLimit || 10);
   $("room-info-modal")?.classList.remove("open");
-  openModal("edit-room-modal");
+  openEditor("edit-room-modal");
   queueMicrotask(() => $("edit-room-name")?.focus());
 }
 
-$("edit-room-avatar-input")?.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  e.target.value = "";
-  if (!file) return;
-  try {
-    await refuseUnsafePicture(file);
-    pendingEditAvatar = await resizeImage(file);
-    $("edit-room-avatar-preview").src = pendingEditAvatar;
-  } catch (err) { alert(err.message); }
-});
+$("edit-room-avatar-input")?.addEventListener("change", (e) => pictures.pick(e.target, (picture) => {
+  pendingEditAvatar = picture;
+  $("edit-room-avatar-preview").src = picture;
+}));
 
 let savingRoom = false;
 $("edit-room-form")?.addEventListener("submit", async (e) => {
@@ -3913,6 +3917,7 @@ $("edit-room-form")?.addEventListener("submit", async (e) => {
   savingRoom = true;
   if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "Saving…"; }
   try {
+    if (!(await pictures.settled())) return;
     const body = {
       name,
       bio: $("edit-room-bio").value.trim(),
@@ -4547,14 +4552,14 @@ function openSettings() {
   $("set-avatar-preview").src = avatar(S.profile?.username, 64, S.profile?.avatar);
   pendingAvatar = null;
   renderBlockedList();
-  openModal("settings-modal");
+  openEditor("settings-modal");
 }
 $("settings-btn")?.addEventListener("click", openSettings);
 
 $("settings-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const username = validateUsernameOrAlert($("set-username").value);
-  if (!username) return;
+  if (!username || !(await pictures.settled())) return;
   const oldUsername = S.profile?.username;
   const lower = username.toLowerCase();
   if (oldUsername?.toLowerCase() !== lower) {
@@ -4685,16 +4690,65 @@ function $(id) { return document.getElementById(id); }
 
 function openModal(id) { $(id)?.classList.add("open"); }
 function closeAllModals() {
+  pictures.drop();
   document.querySelectorAll(".modal.open").forEach((m) => m.classList.remove("open"));
 }
+
+const pictures = createPicturePick({
+  prepare: async (file) => {
+    await refuseUnsafePicture(file);
+    return resizeImage(file);
+  },
+  refused: (err) => alert(err.message),
+});
+
+// Settings and Edit Room ask before they close with something not saved: a
+// click beside them, Cancel or Escape lost a new picture without a word.
+const EDITORS = [
+  { modal: "settings-modal", form: "settings-form", picture: () => pendingAvatar },
+  { modal: "edit-room-modal", form: "edit-room-form", picture: () => pendingEditAvatar },
+];
+let editorOpenedWith = "";
+
+function openEditor(id) {
+  editorOpenedWith = formState($(EDITORS.find(({ modal }) => modal === id).form));
+  openModal(id);
+}
+
+// The open editor's form, when something in it is not saved.
+function unsavedForm() {
+  const editor = EDITORS.find(({ modal }) => $(modal)?.classList.contains("open"));
+  if (!editor) return null;
+  const form = $(editor.form);
+  return pictures.busy() || editor.picture() || formState(form) !== editorOpenedWith ? form : null;
+}
+
+// A click beside a window, its Cancel, or Escape. From the question itself,
+// back to the editor.
+function dismissModals() {
+  const question = $("unsaved-modal");
+  if (question?.classList.contains("open")) {
+    question.classList.remove("open");
+  } else if (unsavedForm()) {
+    openModal("unsaved-modal");
+    $("unsaved-save")?.focus();
+  } else {
+    closeAllModals();
+  }
+}
+
+$("unsaved-discard")?.addEventListener("click", () => closeAllModals());
+$("unsaved-save")?.addEventListener("click", () => {
+  $("unsaved-modal").classList.remove("open");
+  unsavedForm()?.requestSubmit();
+});
 
 // A search inside a chat stays open until its button or Escape closes it, or
 // another chat opens. Closing it on any click outside it lost the place: the
 // chat went back to its newest message as soon as a message it found was
 // picked to forward, reacted to or opened.
 document.addEventListener("click", (e) => {
-  if (e.target.classList.contains("modal")) closeAllModals();
-  if (e.target.hasAttribute("data-close")) closeAllModals();
+  if (e.target.classList.contains("modal") || e.target.hasAttribute("data-close")) dismissModals();
   const ep = $("emoji-panel");
   if (ep?.classList.contains("open") && !e.target.closest("#emoji-panel") && !e.target.closest("#emoji-btn")) {
     closeEmojiPanel();
@@ -4737,7 +4791,7 @@ document.addEventListener("keydown", (e) => {
       return;
     }
     if (document.querySelector(".modal.open")) {
-      closeAllModals();
+      dismissModals();
       e.preventDefault();
       return;
     }
@@ -4975,25 +5029,15 @@ if (msgArea) {
   });
 }
 
-$("set-avatar-input")?.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  try {
-    await refuseUnsafePicture(file);
-    pendingAvatar = await resizeImage(file);
-    $("set-avatar-preview").src = pendingAvatar;
-  } catch (err) { alert(err.message); }
-});
+$("set-avatar-input")?.addEventListener("change", (e) => pictures.pick(e.target, (picture) => {
+  pendingAvatar = picture;
+  $("set-avatar-preview").src = picture;
+}));
 
-$("new-room-avatar-input")?.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  try {
-    await refuseUnsafePicture(file);
-    pendingRoomAvatar = await resizeImage(file);
-    $("new-room-avatar-preview").src = pendingRoomAvatar;
-  } catch (err) { alert(err.message); }
-});
+$("new-room-avatar-input")?.addEventListener("change", (e) => pictures.pick(e.target, (picture) => {
+  pendingRoomAvatar = picture;
+  $("new-room-avatar-preview").src = picture;
+}));
 
 // Whether the page is in front of the person. In PeerSky Desktop a page behind
 // another tab still reads "visible", since a tab's page has its window's

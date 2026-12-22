@@ -6,7 +6,10 @@ import { readFileSync } from "node:fs";
 import { isTextField, mayFocusComposer } from "../lib/composer-focus.js";
 
 const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const between = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+const picker = readFileSync(new URL("../lib/emoji-picker.js", import.meta.url), "utf8");
+const sliceOf = (text) => (start, end) => text.slice(text.indexOf(start), text.indexOf(end, text.indexOf(start)));
+const between = sliceOf(app);
+const inPicker = sliceOf(picker);
 
 const input = { tagName: "TEXTAREA", disabled: false };
 const emojiSearch = { tagName: "INPUT", type: "search" };
@@ -52,14 +55,15 @@ describe("the message box takes the focus", () => {
 
 describe("the emoji search", () => {
   it("keeps Enter from sending the message, and picks the first emoji found", () => {
-    const keys = between('search.addEventListener("keydown"', "\n  });");
-    assert.match(keys, /if \(e\.key === "Enter" && !e\.isComposing\) \{\s*e\.preventDefault\(\);\s*grid\.querySelector\("\.emoji-cell"\)\?\.click\(\);/);
+    const keys = inPicker('search.addEventListener("keydown"', "\n  });");
+    assert.match(keys, /if \(e\.key === "Enter" && !e\.isComposing\) \{\s*e\.preventDefault\(\);\s*\(results\.hidden \? groupList : results\)\.querySelector\("\.emoji-cell"\)\?\.click\(\);/);
   });
 
   it("closes on Escape before anything behind it, back to the message box", () => {
-    const keys = between('search.addEventListener("keydown"', "\n  });");
-    assert.match(keys, /e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*closeEmojiPanel\(\);/);
+    const keys = inPicker('search.addEventListener("keydown"', "\n  });");
+    assert.match(keys, /e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*close\(\);/);
     assert.doesNotMatch(keys, /Arrow/);
+    assert.match(between("function composerEmojiPicker(", "\n}\n"), /close: closeEmojiPanel,/);
     const close = between("function closeEmojiPanel(", "\n}\n");
     assert.match(close, /const active = document\.activeElement;/);
     assert.match(close, /focusMessageInput\(panel\.contains\(active\) \? null : active\);/);

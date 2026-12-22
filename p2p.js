@@ -189,6 +189,7 @@ import {
 } from "./lib/room-details.js";
 import { lastMessageOf, newestLastMessage, previewNeedsName } from "./lib/message-preview.js";
 import { buildInviteUrl, parseRoomInvite } from "./lib/invite.js";
+import { isReactionEmoji, isReactionValue } from "./lib/reaction-emoji.js";
 import {
   newestHits,
   queryMatcher,
@@ -1539,10 +1540,12 @@ function enterMovedRoom(fromKey, toKey, at) {
 // moment after it is made.
 function appendToFeedWhenOpen(roomKey, entry) {
   if (!trackId(entry.id)) return;
-  const write = () => appendToFeed(roomKey, entry).catch(() => {});
+  // Not kept, so it is taken when somebody passes it on again.
+  const forget = () => { seenIds.delete(entry.id); };
+  const write = () => appendToFeed(roomKey, entry).catch(forget);
   if (roomFeeds[roomKey]) return write();
-  if (!chatSdk) return;
-  openFeed(chatSdk, roomKey).then(write).catch(() => {});
+  if (!chatSdk) return forget();
+  openFeed(chatSdk, roomKey).then(write).catch(forget);
 }
 
 // Moves somebody in a room passed on: each checked against the creator key of
@@ -1739,6 +1742,20 @@ function isOwnSender(peerId) {
   return !!id && (id === normPeerId(localId) || siblingIds.has(id.slice(0, 8)));
 }
 
+// This person's own messages, from any of their devices, by id: a reaction to
+// one of them is news to them, a reaction to anybody else's is not.
+const ownMessageIds = new Set();
+function noteOwnMessage(entry) {
+  if (entry?.type || !entry?.id || !isOwnSender(entry.sender)) return;
+  ownMessageIds.add(entry.id);
+  if (ownMessageIds.size > SEEN_CAP) ownMessageIds.delete(ownMessageIds.values().next().value);
+}
+
+function reactsToOwnMessage(entry) {
+  return entry?.type === "reaction" && isReactionEmoji(entry.emoji) && !!entry.sender &&
+    !isOwnSender(entry.sender) && !isPeerBlocked(entry.sender) && ownMessageIds.has(entry.msgId);
+}
+
 // A direct chat with another of this person's devices is a chat with
 // themselves. It is stored under the other device's name, the one its request
 // or answer came with, and every update used to put that name back. One with
@@ -1788,8 +1805,9 @@ function emitRoomUpdate(roomKey) {
 }
 
 async function appendToFeed(roomKey, entry) {
-  const feed = roomFeeds[roomKey];
+  const feed = await liveFeed(roomKey);
   if (!feed) throw new Error("Feed not initialized");
+  noteOwnMessage(entry);
   await feed.append(entry);
 }
 
@@ -1880,7 +1898,7 @@ function peerJoinedAt(conn, rk) {
 async function syncRoomHistoryTo(conn, rk) {
   if (!connectionSharesRoom(conn, rk)) return;
   if (connectionRemovedFrom(conn, rk)) return;
-  const feed = roomFeeds[rk];
+  const feed = await liveFeed(rk);
   if (!feed || !feed.length) return;
   // Sending history the receiver will discard costs every member bandwidth and
   // battery, multiplied by room size. The join announcement re-triggers this.
@@ -1950,19 +1968,19 @@ function cleanReply(value) {
 
 async function receiveReaction(source, msg, via) {
   const roomKey = msg.roomKey;
-  if (!msg.id || !roomKey || !roomFeeds[roomKey]) return;
+  if (!msg.id || !await liveFeed(roomKey)) return;
   const signed = readSignedReaction(msg, wireTopic(roomKey));
   const authorId = authorOf(source, msg, via, signed);
   if (!authorId) return;
   const header = signed ? signed.header : msg;
-  if (!header.msgId) return;
+  if (!header.msgId || !isReactionValue(header.emoji)) return;
   const ts = Number.isSafeInteger(header.ts) ? header.ts : Date.now();
   if (!arrivesInTime(savedData.rooms[roomKey], via, ts)) return;
   if (!trackId(msg.id)) return;
   if (via === "pass" && !consumeAuthorRate(roomKey, authorId)) return;
   const entry = {
     type: "reaction", id: msg.id, msgId: clamp(header.msgId, 64),
-    emoji: clamp(header.emoji, 10), sender: authorId,
+    emoji: header.emoji, sender: authorId,
     sn: clamp(header.sn, 50) || authorId, ts,
     ...(signed && { ak: msg.ak, h: msg.h, as: msg.as }),
   };
@@ -1972,7 +1990,7 @@ async function receiveReaction(source, msg, via) {
 
 async function receiveChatMessage(source, msg, via) {
   const roomKey = msg.roomKey;
-  if (!msg.id || !roomKey || !roomFeeds[roomKey]) return;
+  if (!msg.id || !await liveFeed(roomKey)) return;
   const room = savedData.rooms[roomKey];
   const signed = readSignedMessage(msg, wireTopic(roomKey));
   const authorId = authorOf(source, msg, via, signed);
@@ -3304,6 +3322,22 @@ function openFeed(sdk, roomKey) {
   return openingFeeds.get(roomKey);
 }
 
+// A room's feed, opened again if it closed. hypercore closes every session of
+// a feed it finds two versions of, which left the room empty until a restart.
+async function liveFeed(roomKey) {
+  if (!isValidRoomKey(roomKey)) return null;
+  const feed = roomFeeds[roomKey];
+  if (feed && !feed.closing && !feed.closed) return feed;
+  if (feed) {
+    delete roomFeeds[roomKey];
+    console.warn(`[chat] Feed of ${roomKey.slice(0, 8)} was closed, opening it again`);
+  }
+  const room = savedData.rooms[roomKey];
+  if (!chatSdk || !room || room.passedThrough) return null;
+  await openFeed(chatSdk, roomKey).catch(() => {});
+  return roomFeeds[roomKey] || null;
+}
+
 async function setUpFeed(sdk, roomKey) {
   const feed = await openRoomFeed(sdk, roomKey);
   roomFeeds[roomKey] = feed;
@@ -3317,6 +3351,7 @@ async function setUpFeed(sdk, roomKey) {
     try {
       const e = await feed.get(i);
       if (e.id) seenIds.add(e.id);
+      noteOwnMessage(e);
       if (stale && !e.type && e.ts === last.timestamp && e.sender === last.sender) lastEntry = e;
     } catch {}
   }
@@ -3332,6 +3367,7 @@ async function setUpFeed(sdk, roomKey) {
     try {
       const entry = await feed.get(feed.length - 1);
       const msg = feedEntryToMsg(entry, roomKey);
+      if (reactsToOwnMessage(entry)) msg.onOwnMessage = true;
       // Something new in a room that moved, from somebody who has not moved
       // yet, shows in the room it went to, with its own room's key for files.
       const shown = finalRoomKey(roomKey);
@@ -3397,7 +3433,7 @@ async function setUpFeed(sdk, roomKey) {
             room.unreadMentions = (room.unreadMentions || 0) + 1;
           }
         }
-        if (isReaction && shown !== activeRoom && !isOwnSender(msg.sender) && !wasRead) {
+        if (msg.onOwnMessage && shown !== activeRoom && !wasRead) {
           room.unreadCount = (room.unreadCount || 0) + 1;
         }
         emitRoomUpdate(shown);
@@ -3733,8 +3769,8 @@ async function takeSiblingReads(conn, reads) {
 const MAX_UNREAD_SCAN = 1000;
 
 // What a chat holds from after `at` that counts as unread, as a message coming
-// in counts: messages and reactions from other people, not from someone
-// blocked.
+// in counts: messages from other people, not from someone blocked, and their
+// reactions to this person's own messages.
 async function unreadAfter(shown, at) {
   const room = savedData.rooms[shown];
   const uname = savedData.profile?.username;
@@ -3750,7 +3786,7 @@ async function unreadAfter(shown, at) {
       if (!entry || entry.type === "system" || !(Number(entry.ts) > at)) continue;
       if (!entry.sender || isOwnSender(entry.sender) || isPeerBlocked(entry.sender)) continue;
       if (entry.type === "reaction") {
-        if (entry.emoji) count += 1;
+        if (reactsToOwnMessage(entry)) count += 1;
         continue;
       }
       count += 1;
@@ -4880,7 +4916,7 @@ async function roomHistory(roomKey) {
   const messages = [];
   const chain = [...roomsBefore(roomKey), ...mergedRooms(roomKey), roomKey];
   for (const key of chain) {
-    const feed = roomFeeds[key];
+    const feed = await liveFeed(key);
     const room = savedData.rooms[key];
     if (!feed) continue;
     const joinedAt = (room && !room.isHost && room.joinedAt) ? room.joinedAt : 0;
@@ -4888,6 +4924,7 @@ async function roomHistory(roomKey) {
       try {
         const msg = feedEntryToMsg(await feed.get(i), key);
         if (joinedAt && msg.timestamp && msg.timestamp < joinedAt) continue;
+        if (msg.type === "reaction" && !isReactionValue(msg.emoji)) continue;
         if (key !== roomKey && msg.type !== "system" && msg.type !== "reaction") msg.roomKey = key;
         messages.push(msg);
       } catch {}
@@ -5323,12 +5360,13 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "react") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        if (!roomFeeds[roomKey]) return respond(404, { error: "Room not found" });
+        if (!await liveFeed(roomKey)) return respond(404, { error: "Room not found" });
         const body = await req.json();
         if (!body.msgId) return respond(400, { error: "Missing msgId" });
+        const emoji = body.emoji ?? "";
+        if (!isReactionValue(emoji)) return respond(400, { error: "A reaction is one emoji" });
         const id = randomBytes(16).toString("hex");
         if (!trackId(id)) return respond(200, { ok: true });
-        const emoji = clamp(body.emoji || "", 10);
         const entry = {
           type: "reaction", id, msgId: clamp(body.msgId, 64), emoji,
           sender: localId, sn: myName() || localId, ts: Date.now(),
@@ -5346,7 +5384,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "send") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        if (!roomFeeds[roomKey]) return respond(404, { error: "Room not found" });
+        if (!await liveFeed(roomKey)) return respond(404, { error: "Room not found" });
         if (!checkRate(roomKey)) return respond(429, { error: "Rate limited" });
 
         const body = await req.json();
@@ -5711,7 +5749,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "get-history") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        const feed = roomFeeds[roomKey];
+        const feed = await liveFeed(roomKey);
         if (!feed) {
           if (savedData.rooms[roomKey]) return respond(200, { messages: [] });
           return respond(404, { error: "Room not found" });
@@ -5729,7 +5767,7 @@ export async function handleChatRequest(req, sdk) {
 
       if (action === "receive") {
         if (!roomKey || !isValidRoomKey(roomKey)) return respond(400, { error: "Invalid room key" });
-        const feed = roomFeeds[roomKey];
+        const feed = await liveFeed(roomKey);
         if (!feed) return respond(404, { error: "Room not found" });
 
         const stream = new PassThrough();

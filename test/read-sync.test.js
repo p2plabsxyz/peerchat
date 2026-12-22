@@ -112,7 +112,7 @@ describe("the page, when a chat is read on another device", () => {
     assert.match(handler, /room\.unreadMentions = Math\.min\(room\.unreadMentions \|\| 0, /);
     assert.match(handler, /renderRoomList\(\);\s+updateTabTitle\(\);/);
     assert.match(app, /function readAlready\(room, msg\) \{\s+const upTo = Number\(room\?\.readUpTo\) \|\| 0;[^}]*return upTo > 0 && upTo <= Date\.now\(\) && Number\(msg\?\.timestamp\) <= upTo;/);
-    assert.match(app, /if \(!alreadyNotified && msg\.emoji && !readAlready\(room, msg\)\) \{/);
+    assert.match(app, /if \(!alreadyNotified && msg\.emoji && msg\.onOwnMessage === true && !readAlready\(room, msg\)\) \{/);
     const p2p = await read("p2p.js");
     // The backend counts the same way, and reads a chat as far as the newest
     // it has had, not its preview's time.
